@@ -6,6 +6,7 @@
 pub mod config;
 pub mod curve;
 pub mod scheduler;
+pub mod stats;
 
 pub use config::{
     DimmingConfig, DuskpaneConfig, GlassPreset, ProfilePreset, ScheduleConfig, SmartPauseConfig,
@@ -16,3 +17,6 @@ pub use curve::{
     CircadianConfig, CircadianSample,
 };
 pub use scheduler::{ActivitySnapshot, BreakPhase, BreakScheduler, PauseReason, SchedulerEvent};
+pub use stats::{
+    compute_screen_score, compute_streak_days, parse_date_serial, DailyStats, ScreenScoreSummary,
+};

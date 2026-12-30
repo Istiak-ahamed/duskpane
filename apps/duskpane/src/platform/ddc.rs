@@ -139,6 +139,13 @@ mod imp {
         st.wHour.saturating_mul(60).saturating_add(st.wMinute) % 1440
     }
 
+    /// Returns current local date formatted as `YYYY-MM-DD`.
+    #[must_use]
+    pub fn local_date_key() -> String {
+        let st = unsafe { GetLocalTime() };
+        format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+
     unsafe extern "system" fn enum_monitor_proc(
         hmon: HMONITOR,
         _hdc: HDC,
@@ -151,4 +158,4 @@ mod imp {
     }
 }
 
-pub use imp::{local_minutes_since_midnight, DdcController};
+pub use imp::{local_date_key, local_minutes_since_midnight, DdcController};

@@ -8,7 +8,8 @@ mod imp {
     use duskpane_compose::{AccessibilityFlags, GlassMaterial, ThemeMode, TrayIconState};
     use duskpane_core::{
         evaluate_circadian_curve, split_dimming_with_anti_pwm, BreakPhase, BreakScheduler,
-        DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset, ScheduleConfig, ThemePreset,
+        DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset, ScheduleConfig, SchedulerEvent,
+        ScreenScoreSummary, ThemePreset,
     };
     use duskpane_motion::{SpringConfig, SpringState};
     use windows::core::w;
@@ -25,10 +26,11 @@ mod imp {
     use crate::autostart;
     use crate::hotkeys::{PanicHotkey, PANIC_HOTKEY_ID};
     use crate::platform::a11y::query_accessibility_flags;
-    use crate::platform::ddc::{local_minutes_since_midnight, DdcController};
+    use crate::platform::ddc::{local_date_key, local_minutes_since_midnight, DdcController};
     use crate::platform::instance::{CONTROLLER_CLASS_NAME, WM_APP_SHOW_DASHBOARD};
     use crate::platform::overlay::DimOverlay;
     use crate::platform::pause::sample_activity;
+    use crate::storage::StatsStore;
     use crate::tray::{
         TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET,
         CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
@@ -68,6 +70,8 @@ mod imp {
         scheduler: BreakScheduler,
         overlay: DimOverlay,
         ddc: DdcController,
+        stats_store: Option<StatsStore>,
+        stats_summary: ScreenScoreSummary,
         hud: Option<BreakHudController>,
         dashboard: Option<DashboardWindow>,
         warmth_spring: SpringState,
@@ -116,6 +120,41 @@ mod imp {
                 status_toast: self.status_toast.as_ref().map(|(m, _)| m.clone()),
                 local_minutes: local_minutes_since_midnight(),
                 ddc_monitors: self.ddc.monitor_count(),
+                stats: self.stats_summary,
+            }
+        }
+
+        fn record_scheduler_events(&mut self, events: &[SchedulerEvent]) {
+            if self.preview_mode {
+                return;
+            }
+            let Some(store) = &self.stats_store else {
+                return;
+            };
+            let today = local_date_key();
+            let mut changed = false;
+            for ev in events {
+                match ev {
+                    SchedulerEvent::BreakCompleted => {
+                        store.record_break_completed(
+                            &today,
+                            self.config.schedule.break_duration_secs,
+                        );
+                        changed = true;
+                    }
+                    SchedulerEvent::Snoozed { .. } => {
+                        store.record_snooze(&today);
+                        changed = true;
+                    }
+                    SchedulerEvent::BreakSkipped => {
+                        store.record_skip(&today);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if changed {
+                self.stats_summary = store.load_summary(&today);
             }
         }
 
@@ -561,6 +600,18 @@ mod imp {
 
         let overlay = DimOverlay::new()?;
         let ddc = DdcController::discover();
+        let stats_store = if options.preview_mode {
+            None
+        } else {
+            StatsStore::open_default().ok()
+        };
+        let stats_summary = stats_store
+            .as_ref()
+            .map(|s| s.load_summary(&local_date_key()))
+            .unwrap_or(ScreenScoreSummary {
+                today_score: 100,
+                ..ScreenScoreSummary::default()
+            });
         let a11y = query_accessibility_flags();
 
         let initial_tray = if options.safe_mode {
@@ -580,6 +631,8 @@ mod imp {
             scheduler,
             overlay,
             ddc,
+            stats_store,
+            stats_summary,
             // Lazily allocated only when HeadsUp/BreakActive or Dashboard is shown
             // so idle tray RAM stays well below budget.
             hud: None,
@@ -664,7 +717,8 @@ mod imp {
                     }
 
                     let activity = sample_activity();
-                    let _events = state.scheduler.tick(1, activity);
+                    let events = state.scheduler.tick(1, activity);
+                    state.record_scheduler_events(&events);
                     state.sync_outputs(1.0 / 60.0);
 
                     if state.preview_mode {
@@ -706,18 +760,24 @@ mod imp {
                     return LRESULT(0);
                 }
                 WM_APP_HUD_ACTION => {
+                    let mut events = Vec::new();
                     match wparam.0 {
                         HUD_ACTION_SNOOZE => {
-                            let _ = state.scheduler.snooze();
+                            if let Some(ev) = state.scheduler.snooze() {
+                                events.push(ev);
+                            }
                         }
                         HUD_ACTION_SKIP => {
-                            let _ = state.scheduler.skip_break();
+                            if let Some(ev) = state.scheduler.skip_break() {
+                                events.push(ev);
+                            }
                         }
                         HUD_ACTION_START_NOW => {
                             let _ = state.scheduler.trigger_break_now();
                         }
                         _ => {}
                     }
+                    state.record_scheduler_events(&events);
                     state.sync_outputs(1.0 / 60.0);
                     return LRESULT(0);
                 }
