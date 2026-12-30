@@ -45,16 +45,18 @@ mod imp {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
-        SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA,
-        HTCAPTION, IDC_ARROW, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+        CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect,
+        GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW,
+        RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+        ShowWindow, GWLP_USERDATA, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
+        SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
         SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SIZE, WNDCLASSEXW,
+        WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW,
         WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
+    use crate::tray::load_app_icon;
     use crate::ui::dcomp::{configure_dwm_glass, to_d2d_color, window_dpi};
 
     const DASHBOARD_CLASS: windows::core::PCWSTR = w!("DuskpaneDashboardWindow");
@@ -163,6 +165,7 @@ mod imp {
         fmt_body: IDWriteTextFormat,
         fmt_body_right: IDWriteTextFormat,
         fmt_btn: IDWriteTextFormat,
+        fmt_btn_sm: IDWriteTextFormat,
         fmt_small: IDWriteTextFormat,
         fmt_timer: IDWriteTextFormat,
     }
@@ -171,6 +174,8 @@ mod imp {
     pub struct DashboardWindow {
         hwnd: HWND,
         inner: *mut DashboardInner,
+        icon_big: Option<HICON>,
+        icon_small: Option<HICON>,
     }
 
     impl DashboardWindow {
@@ -185,10 +190,15 @@ mod imp {
                 .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
             let hinstance: HINSTANCE = hmodule.into();
 
+            let icon_big = load_app_icon(unsafe { GetSystemMetrics(SM_CXICON) }.max(32)).ok();
+            let icon_small = load_app_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16)).ok();
+
             let wc = WNDCLASSEXW {
                 cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(80),
                 lpfnWndProc: Some(dashboard_wnd_proc),
                 hInstance: hinstance,
+                hIcon: icon_big.unwrap_or_default(),
+                hIconSm: icon_small.unwrap_or_default(),
                 lpszClassName: DASHBOARD_CLASS,
                 ..Default::default()
             };
@@ -235,56 +245,63 @@ mod imp {
                     &dwrite,
                     display,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    17.0,
+                    18.0,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
                 fmt_h1: make_fmt(
                     &dwrite,
                     display,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    20.0,
+                    22.0,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
                 fmt_h2: make_fmt(
                     &dwrite,
                     display,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    14.5,
+                    15.2,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
                 fmt_body: make_fmt(
                     &dwrite,
                     text,
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    12.8,
+                    13.4,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
                 fmt_body_right: make_fmt(
                     &dwrite,
                     text,
                     DWRITE_FONT_WEIGHT_MEDIUM,
-                    12.8,
+                    13.2,
                     DWRITE_TEXT_ALIGNMENT_TRAILING,
                 )?,
                 fmt_btn: make_fmt(
                     &dwrite,
                     text,
                     DWRITE_FONT_WEIGHT_MEDIUM,
-                    12.5,
+                    13.0,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?,
+                fmt_btn_sm: make_fmt(
+                    &dwrite,
+                    text,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    12.0,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
                 fmt_small: make_fmt(
                     &dwrite,
                     text,
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    11.2,
+                    11.8,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                 )?,
                 fmt_timer: make_fmt(
                     &dwrite,
                     display,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    28.0,
+                    30.0,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
                 dwrite,
@@ -304,10 +321,31 @@ mod imp {
 
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize);
+                if let Some(ico) = icon_big {
+                    let _ = SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(ICON_BIG as usize)),
+                        Some(LPARAM(ico.0 as isize)),
+                    );
+                }
+                if let Some(ico) = icon_small {
+                    let _ = SendMessageW(
+                        hwnd,
+                        WM_SETICON,
+                        Some(WPARAM(ICON_SMALL as usize)),
+                        Some(LPARAM(ico.0 as isize)),
+                    );
+                }
                 (*inner).sync_dwm();
             }
 
-            Ok(Self { hwnd, inner })
+            Ok(Self {
+                hwnd,
+                inner,
+                icon_big,
+                icon_small,
+            })
         }
 
         /// Shows and focuses the Dashboard window.
@@ -341,6 +379,12 @@ mod imp {
                 if !self.inner.is_null() {
                     drop(Box::from_raw(self.inner));
                     self.inner = core::ptr::null_mut();
+                }
+                if let Some(ico) = self.icon_big.take() {
+                    let _ = DestroyIcon(ico);
+                }
+                if let Some(ico) = self.icon_small.take() {
+                    let _ = DestroyIcon(ico);
                 }
             }
         }
@@ -828,13 +872,28 @@ mod imp {
                 right: RAIL_W_DIP - 16.0,
                 bottom: top_y + 46.0,
             };
+            let pill_fill = if light {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.84)
+            } else {
+                status_color.with_alpha_f32(0.14)
+            };
+            let pill_border = if light {
+                status_color.with_alpha_f32(0.45)
+            } else {
+                status_color.with_alpha_f32(0.36)
+            };
+            let pill_specular = if light {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.95)
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.22)
+            };
             draw_card(
                 rt,
                 pill_rect,
                 14.0,
-                status_color.with_alpha_f32(0.14),
-                status_color.with_alpha_f32(0.36),
-                palette.stroke_specular,
+                pill_fill,
+                pill_border,
+                pill_specular,
                 light,
             );
             if let Ok(dot) = rt.CreateSolidColorBrush(&to_d2d_color(status_color, 1.0), None) {
@@ -1608,7 +1667,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 toggle_r,
                 if self.model.config.dimming.enabled {
                     "Night Warmth: ON"
@@ -1623,7 +1682,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 circ_r,
                 if self.model.config.circadian.enabled {
                     "24h Circadian: ON"
@@ -1638,7 +1697,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 ddc_r,
                 if self.model.config.dimming.ddc_enabled {
                     "DDC/CI Anti-PWM: ON"
@@ -1777,7 +1836,7 @@ mod imp {
                 draw_button(
                     rt,
                     &self.dwrite,
-                    &self.fmt_small,
+                    &self.fmt_btn_sm,
                     pr,
                     label,
                     palette,
@@ -2327,7 +2386,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 exp_r,
                 "Export JSON",
                 palette,
@@ -2338,7 +2397,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 imp_r,
                 "Import JSON",
                 palette,
@@ -2349,7 +2408,7 @@ mod imp {
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_small,
+                &self.fmt_btn_sm,
                 reset_r,
                 "Reset Defaults",
                 palette,
@@ -2677,7 +2736,14 @@ mod imp {
         };
         let pill_r = ((rect.bottom - rect.top) * 0.5).max(RADIUS_BUTTON);
         draw_card(rt, rect, pill_r, fill, border, specular, light);
-        draw_text(rt, dwrite, fmt, label, rect, palette.text_primary);
+        let pad_x = ((rect.right - rect.left) * 0.08).clamp(3.0, 10.0);
+        let text_rect = D2D_RECT_F {
+            left: rect.left + pad_x,
+            top: rect.top,
+            right: rect.right - pad_x,
+            bottom: rect.bottom,
+        };
+        draw_text(rt, dwrite, fmt, label, text_rect, palette.text_primary);
     }
 
     unsafe fn draw_slider(

@@ -16,10 +16,11 @@ mod imp {
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer,
-        SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+        CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetSystemMetrics, GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW,
+        SendMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, ICON_BIG,
+        ICON_SMALL, MSG, SM_CXICON, SM_CXSMICON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
+        WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETICON,
         WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     };
 
@@ -32,8 +33,9 @@ mod imp {
     use crate::platform::pause::sample_activity;
     use crate::storage::StatsStore;
     use crate::tray::{
-        TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET,
-        CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+        load_app_icon, TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD,
+        CMD_PANIC_RESET, CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH,
+        WM_APP_TRAY,
     };
     use crate::ui::break_hud::{
         BreakHudController, HudRenderParams, HUD_ACTION_SKIP, HUD_ACTION_SNOOZE,
@@ -561,10 +563,15 @@ mod imp {
             .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
         let hinstance: HINSTANCE = hmodule.into();
 
+        let app_icon_big = load_app_icon(unsafe { GetSystemMetrics(SM_CXICON) }.max(32)).ok();
+        let app_icon_small = load_app_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16)).ok();
+
         let wc = WNDCLASSEXW {
             cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(80),
             lpfnWndProc: Some(app_wnd_proc),
             hInstance: hinstance,
+            hIcon: app_icon_big.unwrap_or_default(),
+            hIconSm: app_icon_small.unwrap_or_default(),
             lpszClassName: CONTROLLER_CLASS_NAME,
             ..Default::default()
         };
@@ -589,6 +596,24 @@ mod imp {
             )
         }
         .map_err(|e| format!("CreateWindowExW controller failed: {e}"))?;
+        unsafe {
+            if let Some(ico) = app_icon_big {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(ico.0 as isize)),
+                );
+            }
+            if let Some(ico) = app_icon_small {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(ico.0 as isize)),
+                );
+            }
+        }
 
         let mut scheduler =
             BreakScheduler::new(config.schedule.clone(), config.smart_pause.clone());
@@ -672,6 +697,12 @@ mod imp {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(state_ptr));
             let _ = DestroyWindow(hwnd);
+            if let Some(ico) = app_icon_big {
+                let _ = DestroyIcon(ico);
+            }
+            if let Some(ico) = app_icon_small {
+                let _ = DestroyIcon(ico);
+            }
         }
 
         Ok(())
