@@ -24,13 +24,14 @@ mod imp {
         D2D_RECT_F, D2D_SIZE_U,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, ID2D1Brush, ID2D1Factory1, ID2D1HwndRenderTarget,
+        D2D1CreateFactory, ID2D1BitmapBrush, ID2D1Brush, ID2D1Factory1, ID2D1HwndRenderTarget,
         ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
-        D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
-        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
+        D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+        D2D1_BITMAP_PROPERTIES, D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+        D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_PRESENT_OPTIONS_NONE, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -41,18 +42,22 @@ mod imp {
         DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect,
-        GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW,
-        RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-        ShowWindow, GWLP_USERDATA, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
-        SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LoadCursorW,
+        PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, GWLP_USERDATA, HICON, HTCAPTION,
+        ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, SM_CXICON, SM_CXSCREEN, SM_CXSMICON,
+        SM_CYSCREEN, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE,
+        WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
         WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW,
-        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
@@ -111,6 +116,7 @@ mod imp {
         SliderKelvin,
         SliderPwmFloor,
         WindowMinimize,
+        WindowMaximize,
         WindowClose,
     }
 
@@ -147,6 +153,10 @@ mod imp {
         d2d_factory: ID2D1Factory1,
         dwrite: IDWriteFactory,
         rt: Option<ID2D1HwndRenderTarget>,
+        grain_brush: Option<ID2D1BitmapBrush>,
+        grain_light: bool,
+        maximized: bool,
+        normal_rect: Option<RECT>,
         dpi: f32,
         tab: DashTab,
         model: DashboardModel,
@@ -195,6 +205,7 @@ mod imp {
 
             let wc = WNDCLASSEXW {
                 cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(80),
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(dashboard_wnd_proc),
                 hInstance: hinstance,
                 hIcon: icon_big.unwrap_or_default(),
@@ -207,7 +218,7 @@ mod imp {
             }
 
             // Custom frameless window (no default Windows caption bar) with native Win11 rounded corners.
-            let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+            let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
             let win_w = (DASH_W_DIP as i32).max(400);
             let win_h = (DASH_H_DIP as i32).max(340);
             let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(win_w);
@@ -306,6 +317,10 @@ mod imp {
                 )?,
                 dwrite,
                 rt: None,
+                grain_brush: None,
+                grain_light: false,
+                maximized: false,
+                normal_rect: None,
                 dpi,
                 tab: DashTab::Overview,
                 model: initial,
@@ -406,6 +421,52 @@ mod imp {
             }
         }
 
+        unsafe fn toggle_maximize(&mut self) {
+            if self.maximized {
+                let target = self.normal_rect.unwrap_or(RECT {
+                    left: 120,
+                    top: 80,
+                    right: 120 + DASH_W_DIP as i32,
+                    bottom: 80 + DASH_H_DIP as i32,
+                });
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    target.left,
+                    target.top,
+                    (target.right - target.left).max(400),
+                    (target.bottom - target.top).max(340),
+                    SWP_NOZORDER,
+                );
+                self.maximized = false;
+            } else {
+                let mut cur = RECT::default();
+                let _ = GetWindowRect(self.hwnd, &mut cur);
+                self.normal_rect = Some(cur);
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>()).unwrap_or(40),
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let rc = mi.rcWork;
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        rc.left,
+                        rc.top,
+                        (rc.right - rc.left).max(600),
+                        (rc.bottom - rc.top).max(400),
+                        SWP_NOZORDER,
+                    );
+                    self.maximized = true;
+                }
+            }
+            self.last_dwm_theme = None;
+            self.sync_dwm();
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+
         fn sync_dwm(&mut self) {
             let mode = self.theme_mode();
             let rt_flag = self.model.a11y.reduce_transparency;
@@ -414,7 +475,7 @@ mod imp {
             {
                 return;
             }
-            configure_dwm_glass(self.hwnd, mode, self.model.a11y, true);
+            configure_dwm_glass(self.hwnd, mode, self.model.a11y, !self.maximized);
             self.last_dwm_theme = Some(mode);
             self.last_dwm_reduce_transparency = Some(rt_flag);
         }
@@ -480,56 +541,135 @@ mod imp {
             let mode = self.theme_mode();
             let light = matches!(mode, ThemeMode::LightDaytime);
             let palette = ThemePalette::resolve(mode, self.model.a11y);
-            let spec =
+            let mut spec =
                 resolve_glass_spec(mode, self.glass_material(), self.model.a11y, RADIUS_CARD);
+            // Make Clear / Default / Tinted unmistakably distinct over the textured backdrop.
+            if !self.model.a11y.reduce_transparency {
+                let (card_alpha, rim_alpha) = match (light, self.glass_material()) {
+                    (false, GlassMaterial::Clear) => (0.14, 0.28),
+                    (false, GlassMaterial::Default) => (0.42, 0.16),
+                    (false, GlassMaterial::Tinted) => (0.72, 0.12),
+                    (true, GlassMaterial::Clear) => (0.34, 0.85),
+                    (true, GlassMaterial::Default) => (0.64, 0.90),
+                    (true, GlassMaterial::Tinted) => (0.86, 0.95),
+                };
+                spec.surface = if light {
+                    Rgba::rgb(255, 255, 255).with_alpha_f32(card_alpha)
+                } else {
+                    Rgba::rgb(18, 18, 24).with_alpha_f32(card_alpha)
+                };
+                spec.stroke_specular = Rgba::rgb(255, 255, 255).with_alpha_f32(rim_alpha);
+            }
 
             rt.BeginDraw();
 
-            // Rich atmospheric Obsidian / Apple Light backdrop canvas calibrated for Win11 Acrylic
-            let bg_alpha = if self.model.a11y.reduce_transparency {
-                1.0
+            // Rich textured obsidian / daytime canvas (organic mesh orbs + frosted film grain)
+            let base_canvas = if light {
+                Rgba::rgb(236, 238, 244)
             } else {
-                match (light, self.glass_material()) {
-                    (false, GlassMaterial::Clear) => 0.56,
-                    (false, GlassMaterial::Default) => 0.70,
-                    (false, GlassMaterial::Tinted) => 0.86,
-                    (true, GlassMaterial::Clear) => 0.62,
-                    (true, GlassMaterial::Default) => 0.76,
-                    (true, GlassMaterial::Tinted) => 0.89,
-                }
+                Rgba::rgb(11, 12, 16)
             };
-            rt.Clear(Some(&to_d2d_color(palette.canvas, bg_alpha)));
+            rt.Clear(Some(&to_d2d_color(base_canvas, 1.0)));
 
-            // Subtle ambient top-right warm dusk glow
-            if let Ok(glow) = create_radial_glow(
-                &rt,
-                w * 0.78,
-                h * 0.14,
-                w * 0.52,
-                palette.accent_amber,
-                if light { 0.10 } else { 0.12 },
-            ) {
-                rt.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 0.0,
-                        top: 0.0,
-                        right: w,
-                        bottom: h,
+            let full = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
+            if !self.model.a11y.reduce_transparency {
+                let mesh_strength: f32 = match self.glass_material() {
+                    GlassMaterial::Clear => 1.15,
+                    GlassMaterial::Default => 0.95,
+                    GlassMaterial::Tinted => 0.65,
+                };
+                // Orb 1: Warm amber dusk glow top-right
+                if let Ok(g1) = create_radial_glow(
+                    &rt,
+                    w * 0.80,
+                    h * 0.16,
+                    w * 0.56,
+                    Rgba::rgb(0xE0, 0x90, 0x4E),
+                    ((if light { 0.30 } else { 0.28 }) * mesh_strength).min(0.45),
+                ) {
+                    rt.FillRectangle(&full, &g1);
+                }
+                // Orb 2: Cool indigo/slate orb bottom-left
+                if let Ok(g2) = create_radial_glow(
+                    &rt,
+                    w * 0.18,
+                    h * 0.86,
+                    w * 0.52,
+                    if light {
+                        Rgba::rgb(0x7C, 0xA8, 0xDF)
+                    } else {
+                        Rgba::rgb(0x3A, 0x52, 0x8A)
                     },
-                    &glow,
-                );
+                    ((if light { 0.26 } else { 0.28 }) * mesh_strength).min(0.42),
+                ) {
+                    rt.FillRectangle(&full, &g2);
+                }
+                // Orb 3: Soft sage halo mid-center
+                if let Ok(g3) = create_radial_glow(
+                    &rt,
+                    w * 0.52,
+                    h * 0.54,
+                    w * 0.42,
+                    Rgba::rgb(0x52, 0xA4, 0x8B),
+                    ((if light { 0.18 } else { 0.14 }) * mesh_strength).min(0.30),
+                ) {
+                    rt.FillRectangle(&full, &g3);
+                }
+                // Subtle diagonal glass light-ribbon texture across background
+                let ribbon_col = if light {
+                    Rgba::rgb(255, 255, 255).with_alpha_f32(0.16 * mesh_strength.min(1.0))
+                } else {
+                    Rgba::rgb(255, 255, 255).with_alpha_f32(0.032 * mesh_strength.min(1.0))
+                };
+                if let Ok(rb) = rt.CreateSolidColorBrush(&to_d2d_color(ribbon_col, 1.0), None) {
+                    let step = 76.0;
+                    let mut rx = -h;
+                    while rx < w + h {
+                        rt.DrawLine(
+                            D2D_POINT_2F { x: rx, y: h },
+                            D2D_POINT_2F {
+                                x: rx + h * 0.65,
+                                y: 0.0,
+                            },
+                            &rb,
+                            18.0,
+                            None,
+                        );
+                        rx += step;
+                    }
+                }
+                // Tactile deterministic monochrome grain bitmap overlay
+                if self.grain_brush.is_none() || self.grain_light != light {
+                    self.grain_brush = create_dashboard_grain_brush(&rt, light).ok();
+                    self.grain_light = light;
+                }
+                if let Some(gb) = &self.grain_brush {
+                    let g_opacity = match self.glass_material() {
+                        GlassMaterial::Clear => 0.055,
+                        GlassMaterial::Default => 0.042,
+                        GlassMaterial::Tinted => 0.028,
+                    };
+                    gb.SetOpacity(g_opacity);
+                    rt.FillRectangle(&full, gb);
+                }
             }
 
-            // Custom Duskpane frameless title bar (drag region + Minimize & Hide-to-Tray controls)
+            // Custom Duskpane frameless title bar (drag region + Minimize, Maximize & Close pills)
             self.draw_titlebar(&rt, w, palette, light);
 
             // Left sidebar navigation rail (starts seamlessly under the custom title bar)
             self.draw_sidebar(&rt, TITLEBAR_H_DIP, h, palette, light);
 
-            // Right content pane
-            let content_x = RAIL_W_DIP + 20.0;
+            // Right content pane (centered up to 880 DIP when maximized)
+            let avail_w = (w - RAIL_W_DIP - 40.0).max(260.0);
+            let content_w = avail_w.min(880.0);
+            let content_x = RAIL_W_DIP + 20.0 + (avail_w - content_w) * 0.5;
             let content_y = TITLEBAR_H_DIP + 18.0;
-            let content_w = (w - content_x - 20.0).max(260.0);
             match self.tab {
                 DashTab::Overview => self.draw_overview(
                     &rt,
@@ -582,6 +722,7 @@ mod imp {
 
             if rt.EndDraw(None, None).is_err() {
                 self.rt = None;
+                self.grain_brush = None;
             }
         }
 
@@ -687,7 +828,7 @@ mod imp {
                 palette.text_muted,
             );
 
-            // Top-right custom glass window controls: Minimize & Hide-to-Tray Close
+            // Top-right custom glass window controls: Minimize, Maximize/Restore & Hide-to-Tray Close
             let btn_size = 26.0;
             let btn_y = (TITLEBAR_H_DIP - btn_size) * 0.5;
             let close_rect = D2D_RECT_F {
@@ -696,16 +837,24 @@ mod imp {
                 right: w - 12.0,
                 bottom: btn_y + btn_size,
             };
-            let min_rect = D2D_RECT_F {
+            let max_rect = D2D_RECT_F {
                 left: close_rect.left - 8.0 - btn_size,
                 top: btn_y,
                 right: close_rect.left - 8.0,
                 bottom: btn_y + btn_size,
             };
+            let min_rect = D2D_RECT_F {
+                left: max_rect.left - 8.0 - btn_size,
+                top: btn_y,
+                right: max_rect.left - 8.0,
+                bottom: btn_y + btn_size,
+            };
 
             let min_idx = self.push_hit(min_rect, HitKind::WindowMinimize);
+            let max_idx = self.push_hit(max_rect, HitKind::WindowMaximize);
             let close_idx = self.push_hit(close_rect, HitKind::WindowClose);
             let min_hov = self.hovered_hit == Some(min_idx);
+            let max_hov = self.hovered_hit == Some(max_idx);
             let close_hov = self.hovered_hit == Some(close_idx);
 
             // Minimize pill
@@ -745,6 +894,91 @@ mod imp {
                     1.5,
                     None,
                 );
+            }
+
+            // Maximize / Restore pill
+            let max_fill = if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(if max_hov { 0.12 } else { 0.05 })
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(if max_hov { 0.16 } else { 0.07 })
+            };
+            let max_border = if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(if max_hov { 0.22 } else { 0.10 })
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(if max_hov { 0.30 } else { 0.12 })
+            };
+            draw_card(
+                rt,
+                max_rect,
+                btn_size * 0.5,
+                max_fill,
+                max_border,
+                palette.stroke_specular,
+                light,
+            );
+            if let Ok(glyph) =
+                rt.CreateSolidColorBrush(&to_d2d_color(palette.text_primary, 0.90), None)
+            {
+                if self.maximized {
+                    // Stacked restore glyph
+                    rt.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: max_rect.left + 7.5,
+                                top: max_rect.top + 9.5,
+                                right: max_rect.right - 9.5,
+                                bottom: max_rect.bottom - 7.5,
+                            },
+                            radiusX: 1.5,
+                            radiusY: 1.5,
+                        },
+                        &glyph,
+                        1.3,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D_POINT_2F {
+                            x: max_rect.left + 9.5,
+                            y: max_rect.top + 7.5,
+                        },
+                        D2D_POINT_2F {
+                            x: max_rect.right - 7.5,
+                            y: max_rect.top + 7.5,
+                        },
+                        &glyph,
+                        1.3,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D_POINT_2F {
+                            x: max_rect.right - 7.5,
+                            y: max_rect.top + 7.5,
+                        },
+                        D2D_POINT_2F {
+                            x: max_rect.right - 7.5,
+                            y: max_rect.bottom - 9.5,
+                        },
+                        &glyph,
+                        1.3,
+                        None,
+                    );
+                } else {
+                    rt.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: max_rect.left + 8.5,
+                                top: max_rect.top + 8.5,
+                                right: max_rect.right - 8.5,
+                                bottom: max_rect.bottom - 8.5,
+                            },
+                            radiusX: 1.5,
+                            radiusY: 1.5,
+                        },
+                        &glyph,
+                        1.4,
+                        None,
+                    );
+                }
             }
 
             // Close (Hide to Tray) pill
@@ -2874,6 +3108,68 @@ mod imp {
         }
     }
 
+    unsafe fn create_dashboard_grain_brush(
+        rt: &ID2D1HwndRenderTarget,
+        light_mode: bool,
+    ) -> Result<ID2D1BitmapBrush, String> {
+        const SIZE: u32 = 128;
+        let mut bgra = vec![0u8; (SIZE * SIZE * 4) as usize];
+        let mut seed: u32 = 0x9E37_79B9;
+        for chunk in bgra.chunks_exact_mut(4) {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let n = (seed & 0xFF) as u8;
+            let shade: u8 = if light_mode {
+                if n > 140 {
+                    24
+                } else {
+                    0
+                }
+            } else if n > 128 {
+                255
+            } else {
+                0
+            };
+            let alpha = ((u32::from(n) * 210) / 255) as u8;
+            let premul = ((u32::from(shade) * u32::from(alpha)) / 255) as u8;
+            chunk[0] = premul;
+            chunk[1] = premul;
+            chunk[2] = premul;
+            chunk[3] = alpha;
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let bitmap = ID2D1RenderTarget::CreateBitmap(
+            rt,
+            D2D_SIZE_U {
+                width: SIZE,
+                height: SIZE,
+            },
+            Some(bgra.as_ptr().cast()),
+            SIZE * 4,
+            &props,
+        )
+        .map_err(|e| format!("grain bitmap: {e}"))?;
+        let bb_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+            extendModeX: D2D1_EXTEND_MODE_WRAP,
+            extendModeY: D2D1_EXTEND_MODE_WRAP,
+            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+        };
+        let b_props = D2D1_BRUSH_PROPERTIES {
+            opacity: 0.04,
+            transform: windows_numerics::Matrix3x2::identity(),
+        };
+        ID2D1RenderTarget::CreateBitmapBrush(rt, &bitmap, Some(&bb_props), Some(&b_props))
+            .map_err(|e| format!("grain brush: {e}"))
+    }
+
     unsafe fn create_radial_glow(
         rt: &ID2D1HwndRenderTarget,
         cx: f32,
@@ -2974,6 +3270,14 @@ mod imp {
                     }
                     return LRESULT(0);
                 }
+                WM_LBUTTONDBLCLK => {
+                    let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as f32, inner.dpi);
+                    let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as f32, inner.dpi);
+                    if y <= TITLEBAR_H_DIP && !inner.hits.iter().any(|h| h.contains(x, y)) {
+                        inner.toggle_maximize();
+                        return LRESULT(0);
+                    }
+                }
                 WM_LBUTTONDOWN => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as f32, inner.dpi);
                     let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as f32, inner.dpi);
@@ -2994,8 +3298,12 @@ mod imp {
                             HitKind::WindowMinimize => {
                                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
                             }
+                            HitKind::WindowMaximize => {
+                                inner.toggle_maximize();
+                            }
                             HitKind::WindowClose => {
                                 inner.rt = None;
+                                inner.grain_brush = None;
                                 let _ = ShowWindow(hwnd, SW_HIDE);
                             }
                             HitKind::Action { cmd, arg } => {
@@ -3029,6 +3337,7 @@ mod imp {
                 WM_CLOSE => {
                     // Closing the Dashboard releases its D2D render target and hides to tray.
                     inner.rt = None;
+                    inner.grain_brush = None;
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
                 }
