@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::curve::CircadianConfig;
+
 /// Current configuration schema version.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -104,7 +106,7 @@ impl Default for ScheduleConfig {
     }
 }
 
-/// HDR-safe software dim/warmth settings and future DDC/CI Anti-PWM floor.
+/// HDR-safe software dim/warmth settings and DDC/CI Anti-PWM floor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DimmingConfig {
@@ -113,6 +115,8 @@ pub struct DimmingConfig {
     pub dim_opacity: f32,
     /// Color temperature target in Kelvin (`2700..=6500`).
     pub warmth_kelvin: u16,
+    /// Enable physical DDC/CI monitor brightness control alongside Anti-PWM clamping.
+    pub ddc_enabled: bool,
     /// Minimum physical monitor backlight percentage (`35..=100`) for DDC/CI.
     pub anti_pwm_floor_percent: u8,
 }
@@ -123,6 +127,7 @@ impl Default for DimmingConfig {
             enabled: false,
             dim_opacity: 0.22,
             warmth_kelvin: 4200,
+            ddc_enabled: false,
             anti_pwm_floor_percent: 40,
         }
     }
@@ -158,6 +163,7 @@ pub struct DuskpaneConfig {
     pub theme: ThemePreset,
     pub glass: GlassPreset,
     pub dimming: DimmingConfig,
+    pub circadian: CircadianConfig,
     pub smart_pause: SmartPauseConfig,
     pub panic_hotkey: String,
     pub autostart: bool,
@@ -173,6 +179,7 @@ impl Default for DuskpaneConfig {
             theme: ThemePreset::DarkObsidian,
             glass: GlassPreset::Default,
             dimming: DimmingConfig::default(),
+            circadian: CircadianConfig::default(),
             smart_pause: SmartPauseConfig::default(),
             panic_hotkey: "Ctrl+Alt+Shift+Escape".to_owned(),
             autostart: false,
@@ -208,6 +215,7 @@ impl DuskpaneConfig {
             .dimming
             .anti_pwm_floor_percent
             .clamp(MIN_ANTI_PWM_FLOOR_PERCENT, 100);
+        self.circadian = self.circadian.sanitized();
 
         self.smart_pause.idle_reset_secs = self.smart_pause.idle_reset_secs.clamp(30, 3600);
 

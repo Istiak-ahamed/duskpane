@@ -14,7 +14,8 @@ mod imp {
         RADIUS_BUTTON, RADIUS_CARD, RADIUS_PILL,
     };
     use duskpane_core::{
-        BreakPhase, DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset, ThemePreset,
+        sample_24h_curve, split_dimming_with_anti_pwm, BreakPhase, DuskpaneConfig, GlassPreset,
+        PauseReason, ProfilePreset, ThemePreset,
     };
     use windows::core::{w, Interface};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -82,6 +83,9 @@ mod imp {
     pub const DASH_EXPORT_CONFIG: usize = 20;
     pub const DASH_IMPORT_CONFIG: usize = 21;
     pub const DASH_CHECK_UPDATES: usize = 22;
+    pub const DASH_TOGGLE_CIRCADIAN: usize = 23;
+    pub const DASH_TOGGLE_DDC: usize = 24;
+    pub const DASH_SET_PWM_FLOOR: usize = 25;
 
     const DASH_W_DIP: f32 = 820.0;
     const DASH_H_DIP: f32 = 576.0;
@@ -101,6 +105,7 @@ mod imp {
         Action { cmd: usize, arg: isize },
         SliderDim,
         SliderKelvin,
+        SliderPwmFloor,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -125,6 +130,8 @@ mod imp {
         pub phase: BreakPhase,
         pub a11y: AccessibilityFlags,
         pub status_toast: Option<String>,
+        pub local_minutes: u16,
+        pub ddc_monitors: usize,
     }
 
     struct DashboardInner {
@@ -141,6 +148,7 @@ mod imp {
         dragging_slider: Option<HitKind>,
         slider_dim_rect: D2D_RECT_F,
         slider_kelvin_rect: D2D_RECT_F,
+        slider_pwm_rect: D2D_RECT_F,
         last_dwm_theme: Option<ThemeMode>,
         last_dwm_reduce_transparency: Option<bool>,
 
@@ -292,6 +300,7 @@ mod imp {
                 dragging_slider: None,
                 slider_dim_rect: D2D_RECT_F::default(),
                 slider_kelvin_rect: D2D_RECT_F::default(),
+                slider_pwm_rect: D2D_RECT_F::default(),
                 last_dwm_theme: None,
                 last_dwm_reduce_transparency: None,
             }));
@@ -1332,12 +1341,25 @@ mod imp {
                 light,
             );
 
-            // Master toggle
+            // Master toggles row: Night Warmth + 24h Circadian + DDC/CI Anti-PWM
+            let toggle_w = (w - 36.0 - 16.0) / 3.0;
             let toggle_r = D2D_RECT_F {
                 left: card.left + 18.0,
-                top: card.top + 18.0,
-                right: card.left + 216.0,
-                bottom: card.top + 54.0,
+                top: card.top + 16.0,
+                right: card.left + 18.0 + toggle_w,
+                bottom: card.top + 50.0,
+            };
+            let circ_r = D2D_RECT_F {
+                left: toggle_r.right + 8.0,
+                top: card.top + 16.0,
+                right: toggle_r.right + 8.0 + toggle_w,
+                bottom: card.top + 50.0,
+            };
+            let ddc_r = D2D_RECT_F {
+                left: circ_r.right + 8.0,
+                top: card.top + 16.0,
+                right: card.right - 18.0,
+                bottom: card.top + 50.0,
             };
             let th = self.push_hit(
                 toggle_r,
@@ -1346,10 +1368,24 @@ mod imp {
                     arg: 0,
                 },
             );
+            let ch = self.push_hit(
+                circ_r,
+                HitKind::Action {
+                    cmd: DASH_TOGGLE_CIRCADIAN,
+                    arg: 0,
+                },
+            );
+            let dh = self.push_hit(
+                ddc_r,
+                HitKind::Action {
+                    cmd: DASH_TOGGLE_DDC,
+                    arg: 0,
+                },
+            );
             draw_button(
                 rt,
                 &self.dwrite,
-                &self.fmt_btn,
+                &self.fmt_small,
                 toggle_r,
                 if self.model.config.dimming.enabled {
                     "Night Warmth: ON"
@@ -1359,6 +1395,36 @@ mod imp {
                 palette,
                 self.hovered_hit == Some(th),
                 self.model.config.dimming.enabled,
+                light,
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                circ_r,
+                if self.model.config.circadian.enabled {
+                    "24h Circadian: ON"
+                } else {
+                    "24h Circadian: OFF"
+                },
+                palette,
+                self.hovered_hit == Some(ch),
+                self.model.config.circadian.enabled,
+                light,
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                ddc_r,
+                if self.model.config.dimming.ddc_enabled {
+                    "DDC/CI Anti-PWM: ON"
+                } else {
+                    "DDC/CI Anti-PWM: OFF"
+                },
+                palette,
+                self.hovered_hit == Some(dh),
+                self.model.config.dimming.ddc_enabled,
                 light,
             );
 
@@ -1493,12 +1559,12 @@ mod imp {
                 );
             }
 
-            // Anti-PWM floor note card
+            // Bottom card: Live 24-Hour Circadian Curve + Anti-PWM Floor Split
             let info = D2D_RECT_F {
                 left: x,
-                top: card.bottom + 16.0,
+                top: card.bottom + 14.0,
                 right: x + w,
-                bottom: card.bottom + 114.0,
+                bottom: card.bottom + 196.0,
             };
             draw_card(
                 rt,
@@ -1509,20 +1575,131 @@ mod imp {
                 spec.stroke_specular,
                 light,
             );
+
+            let split = split_dimming_with_anti_pwm(
+                self.model.config.dimming.dim_opacity,
+                self.model.config.dimming.anti_pwm_floor_percent,
+            );
+            let split_hdr = format!(
+                "24h Circadian Curve & Anti-PWM Floor  ·  HW {}% / SW {}%  ({} DDC/CI)",
+                split.hardware_backlight_percent,
+                (split.software_dim_opacity * 100.0).round() as i32,
+                self.model.ddc_monitors
+            );
             draw_text(
                 rt,
                 &self.dwrite,
-                &self.fmt_h2,
-                "HDR-Safe Software Attenuation",
+                &self.fmt_small,
+                &split_hdr,
                 D2D_RECT_F {
-                    left: info.left + 18.0,
-                    top: info.top + 14.0,
-                    right: info.right - 18.0,
-                    bottom: info.top + 38.0,
+                    left: info.left + 16.0,
+                    top: info.top + 10.0,
+                    right: info.right - 16.0,
+                    bottom: info.top + 30.0,
                 },
                 palette.text_primary,
             );
-            draw_text(rt, &self.dwrite, &self.fmt_body, "Drag either slider to tune night warmth live without touching Windows gamma ramps. Hardware DDC/CI Anti-PWM floor clamping activates automatically when enabled.", D2D_RECT_F { left: info.left + 18.0, top: info.top + 42.0, right: info.right - 18.0, bottom: info.top + 88.0 }, palette.text_secondary);
+
+            // Live 24-hour circadian curve chart
+            let chart = D2D_RECT_F {
+                left: info.left + 18.0,
+                top: info.top + 36.0,
+                right: info.right - 18.0,
+                bottom: info.top + 114.0,
+            };
+            if let Ok(grid_b) =
+                rt.CreateSolidColorBrush(&to_d2d_color(palette.stroke_outer, 0.9), None)
+            {
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: chart.left,
+                        y: chart.bottom,
+                    },
+                    D2D_POINT_2F {
+                        x: chart.right,
+                        y: chart.bottom,
+                    },
+                    &grid_b,
+                    1.0,
+                    None,
+                );
+            }
+            let samples = sample_24h_curve(&self.model.config.circadian);
+            if let Ok(curve_b) =
+                rt.CreateSolidColorBrush(&to_d2d_color(palette.accent_amber, 0.92), None)
+            {
+                let cw = (chart.right - chart.left).max(1.0);
+                let ch = (chart.bottom - chart.top).max(1.0);
+                let mut prev = D2D_POINT_2F {
+                    x: chart.left,
+                    y: chart.bottom - samples[0].night_factor * (ch - 8.0) - 4.0,
+                };
+                for (i, s) in samples.iter().enumerate().skip(1) {
+                    let px = chart.left + (i as f32 / 47.0) * cw;
+                    let py = chart.bottom - s.night_factor * (ch - 8.0) - 4.0;
+                    let next = D2D_POINT_2F { x: px, y: py };
+                    rt.DrawLine(prev, next, &curve_b, 2.2, None);
+                    prev = next;
+                }
+                let now_frac = f32::from(self.model.local_minutes % 1440) / 1440.0;
+                let now_idx = ((now_frac * 47.0).round() as usize).min(47);
+                let mx = chart.left + now_frac * cw;
+                let my = chart.bottom - samples[now_idx].night_factor * (ch - 8.0) - 4.0;
+                if let Ok(halo) =
+                    rt.CreateSolidColorBrush(&to_d2d_color(palette.accent_amber, 0.35), None)
+                {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: mx, y: my },
+                            radiusX: 7.5,
+                            radiusY: 7.5,
+                        },
+                        &halo,
+                    );
+                }
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: mx, y: my },
+                        radiusX: 4.0,
+                        radiusY: 4.0,
+                    },
+                    &curve_b,
+                );
+            }
+
+            // Anti-PWM Floor Slider (35% - 80%)
+            let floor_pct = self.model.config.dimming.anti_pwm_floor_percent;
+            draw_text(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                &format!("Anti-PWM Backlight Floor: {floor_pct}% (flicker-free >= 35%)"),
+                D2D_RECT_F {
+                    left: info.left + 16.0,
+                    top: info.top + 122.0,
+                    right: info.right - 16.0,
+                    bottom: info.top + 142.0,
+                },
+                palette.text_secondary,
+            );
+            let pwm_slider = D2D_RECT_F {
+                left: info.left + 18.0,
+                top: info.top + 144.0,
+                right: info.right - 18.0,
+                bottom: info.top + 172.0,
+            };
+            self.slider_pwm_rect = pwm_slider;
+            self.push_hit(pwm_slider, HitKind::SliderPwmFloor);
+            let pwm_frac = ((f32::from(floor_pct) - 35.0) / 45.0).clamp(0.0, 1.0);
+            draw_slider(
+                rt,
+                pwm_slider,
+                pwm_frac,
+                palette.accent_sage,
+                palette.stroke_outer,
+                palette.text_primary,
+                false,
+            );
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -2034,6 +2211,17 @@ mod imp {
                         LPARAM(k),
                     );
                 }
+                HitKind::SliderPwmFloor => {
+                    let r = self.slider_pwm_rect;
+                    let t = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    let floor = (35.0 + t * 45.0).round() as isize;
+                    let _ = PostMessageW(
+                        Some(self.owner_hwnd),
+                        WM_APP_DASHBOARD_ACTION,
+                        WPARAM(DASH_SET_PWM_FLOOR),
+                        LPARAM(floor),
+                    );
+                }
                 _ => {}
             }
         }
@@ -2454,7 +2642,9 @@ mod imp {
                                 inner.hovered_hit = None;
                                 let _ = InvalidateRect(Some(hwnd), None, false);
                             }
-                            HitKind::SliderDim | HitKind::SliderKelvin => {
+                            HitKind::SliderDim
+                            | HitKind::SliderKelvin
+                            | HitKind::SliderPwmFloor => {
                                 inner.dragging_slider = Some(hit.kind);
                                 SetCapture(hwnd);
                                 inner.handle_slider_drag(x, hit.kind);
@@ -2494,7 +2684,8 @@ pub use imp::{
     DashboardModel, DashboardWindow, DASH_CHECK_UPDATES, DASH_CYCLE_GLASS, DASH_DISMISS_ONBOARDING,
     DASH_EXPORT_CONFIG, DASH_IMPORT_CONFIG, DASH_PANIC_RESET, DASH_PREVIEW_PILL,
     DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS, DASH_SET_DIM_PERCENT, DASH_SET_KELVIN,
-    DASH_SET_PROFILE, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN, DASH_TAKE_BREAK,
-    DASH_TOGGLE_AUTOSTART, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS,
+    DASH_SET_PROFILE, DASH_SET_PWM_FLOOR, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP,
+    DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_AUTOSTART, DASH_TOGGLE_CIRCADIAN,
+    DASH_TOGGLE_DDC, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS,
     DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH, WM_APP_DASHBOARD_ACTION,
 };

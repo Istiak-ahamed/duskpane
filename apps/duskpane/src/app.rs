@@ -7,8 +7,8 @@ mod imp {
 
     use duskpane_compose::{AccessibilityFlags, GlassMaterial, ThemeMode, TrayIconState};
     use duskpane_core::{
-        BreakPhase, BreakScheduler, DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset,
-        ScheduleConfig, ThemePreset,
+        evaluate_circadian_curve, split_dimming_with_anti_pwm, BreakPhase, BreakScheduler,
+        DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset, ScheduleConfig, ThemePreset,
     };
     use duskpane_motion::{SpringConfig, SpringState};
     use windows::core::w;
@@ -25,6 +25,7 @@ mod imp {
     use crate::autostart;
     use crate::hotkeys::{PanicHotkey, PANIC_HOTKEY_ID};
     use crate::platform::a11y::query_accessibility_flags;
+    use crate::platform::ddc::{local_minutes_since_midnight, DdcController};
     use crate::platform::instance::{CONTROLLER_CLASS_NAME, WM_APP_SHOW_DASHBOARD};
     use crate::platform::overlay::DimOverlay;
     use crate::platform::pause::sample_activity;
@@ -40,10 +41,10 @@ mod imp {
         DashboardModel, DashboardWindow, DASH_CHECK_UPDATES, DASH_CYCLE_GLASS,
         DASH_DISMISS_ONBOARDING, DASH_EXPORT_CONFIG, DASH_IMPORT_CONFIG, DASH_PANIC_RESET,
         DASH_PREVIEW_PILL, DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS, DASH_SET_DIM_PERCENT,
-        DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP,
-        DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_AUTOSTART, DASH_TOGGLE_PAUSE,
-        DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS, DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH,
-        WM_APP_DASHBOARD_ACTION,
+        DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_SET_PWM_FLOOR, DASH_STEP_BREAK_SEC,
+        DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_AUTOSTART,
+        DASH_TOGGLE_CIRCADIAN, DASH_TOGGLE_DDC, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND,
+        DASH_TOGGLE_SMART_FS, DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH, WM_APP_DASHBOARD_ACTION,
     };
     use crate::updater::{check_latest_release, UpdateCheckResult};
 
@@ -66,6 +67,7 @@ mod imp {
         a11y: AccessibilityFlags,
         scheduler: BreakScheduler,
         overlay: DimOverlay,
+        ddc: DdcController,
         hud: Option<BreakHudController>,
         dashboard: Option<DashboardWindow>,
         warmth_spring: SpringState,
@@ -112,6 +114,8 @@ mod imp {
                 phase: self.scheduler.phase(),
                 a11y: self.a11y,
                 status_toast: self.status_toast.as_ref().map(|(m, _)| m.clone()),
+                local_minutes: local_minutes_since_midnight(),
+                ddc_monitors: self.ddc.monitor_count(),
             }
         }
 
@@ -146,26 +150,61 @@ mod imp {
             if in_safe_mode {
                 self.warmth_spring.snap_to(0.0);
                 self.overlay.hide();
+                self.ddc.restore_original();
                 if let Some(hud) = self.hud.as_mut() {
                     hud.hide_all();
                 }
             } else {
-                let target = if self.config.dimming.enabled {
-                    self.config.dimming.dim_opacity
+                let (effective_enabled, effective_kelvin, effective_dim) =
+                    if self.config.circadian.enabled {
+                        let sample = evaluate_circadian_curve(
+                            local_minutes_since_midnight(),
+                            &self.config.circadian,
+                        );
+                        (
+                            sample.night_factor > 0.01,
+                            sample.kelvin,
+                            sample.dim_opacity,
+                        )
+                    } else {
+                        (
+                            self.config.dimming.enabled,
+                            self.config.dimming.warmth_kelvin,
+                            self.config.dimming.dim_opacity,
+                        )
+                    };
+
+                let target_sw_opacity = if effective_enabled {
+                    if self.config.dimming.ddc_enabled && self.ddc.monitor_count() > 0 {
+                        let split = split_dimming_with_anti_pwm(
+                            effective_dim,
+                            self.config.dimming.anti_pwm_floor_percent,
+                        );
+                        self.ddc.apply_brightness(
+                            split.hardware_backlight_percent,
+                            self.config.dimming.anti_pwm_floor_percent,
+                        );
+                        split.software_dim_opacity
+                    } else {
+                        self.ddc.restore_original();
+                        effective_dim
+                    }
                 } else {
+                    self.ddc.restore_original();
                     0.0
                 };
-                self.warmth_spring.set_target(target);
+
+                self.warmth_spring.set_target(target_sw_opacity);
                 let current_opacity = if self.a11y.reduced_motion {
-                    self.warmth_spring.snap_to(target);
-                    target
+                    self.warmth_spring.snap_to(target_sw_opacity);
+                    target_sw_opacity
                 } else {
                     self.warmth_spring
                         .step(SpringConfig::warmth_glide(), dt_secs)
                 };
                 self.overlay.apply(
-                    self.config.dimming.enabled || current_opacity > 0.005,
-                    self.config.dimming.warmth_kelvin,
+                    effective_enabled || current_opacity > 0.005,
+                    effective_kelvin,
                     current_opacity.max(0.0),
                 );
 
@@ -413,6 +452,34 @@ mod imp {
                         self.set_toast(format!("Updates: {msg}"));
                     }
                 },
+                DASH_TOGGLE_CIRCADIAN => {
+                    self.config.circadian.enabled = !self.config.circadian.enabled;
+                    self.save_config_if_allowed();
+                    self.set_toast(if self.config.circadian.enabled {
+                        "24h Circadian curve enabled"
+                    } else {
+                        "Manual warmth mode"
+                    });
+                }
+                DASH_TOGGLE_DDC => {
+                    self.config.dimming.ddc_enabled = !self.config.dimming.ddc_enabled;
+                    if !self.config.dimming.ddc_enabled {
+                        self.ddc.restore_original();
+                    }
+                    self.save_config_if_allowed();
+                    self.set_toast(if self.config.dimming.ddc_enabled {
+                        format!(
+                            "DDC/CI Anti-PWM active ({} display)",
+                            self.ddc.monitor_count()
+                        )
+                    } else {
+                        "DDC/CI hardware brightness off".to_owned()
+                    });
+                }
+                DASH_SET_PWM_FLOOR => {
+                    self.config.dimming.anti_pwm_floor_percent = (arg as u8).clamp(35, 80);
+                    self.save_config_if_allowed();
+                }
                 _ => {}
             }
             self.sync_outputs(1.0 / 60.0);
@@ -477,6 +544,7 @@ mod imp {
         }
 
         let overlay = DimOverlay::new()?;
+        let ddc = DdcController::discover();
         let hud = BreakHudController::new(hwnd).ok();
         let a11y = query_accessibility_flags();
         let initial_model = DashboardModel {
@@ -484,6 +552,8 @@ mod imp {
             phase: scheduler.phase(),
             a11y,
             status_toast: None,
+            local_minutes: local_minutes_since_midnight(),
+            ddc_monitors: ddc.monitor_count(),
         };
         let dashboard = DashboardWindow::new(hwnd, initial_model).ok();
 
@@ -503,6 +573,7 @@ mod imp {
             a11y,
             scheduler,
             overlay,
+            ddc,
             hud,
             dashboard,
             warmth_spring: SpringState::new(0.0),
