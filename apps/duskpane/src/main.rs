@@ -1,13 +1,22 @@
 //! Duskpane — calm, HDR-safe eye-care utility for Windows 11.
 
-use duskpane_compose::{
-    resolve_glass_spec, AccessibilityFlags, GlassMaterial, ThemeMode, TrayIconState, RADIUS_WINDOW,
-};
-use duskpane_core::{ActivitySnapshot, BreakPhase, BreakScheduler, DuskpaneConfig};
-use duskpane_motion::{SpringConfig, SpringState};
+mod app;
+mod hotkeys;
+mod platform;
+mod tray;
+
+use duskpane_core::DuskpaneConfig;
+
+use crate::app::RunOptions;
+use crate::platform::instance::SingleInstanceGuard;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        println!("duskpane {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
 
     if args.iter().any(|arg| arg == "--restore") {
         println!("Duskpane: overlay and display state verified clean.");
@@ -22,47 +31,26 @@ fn main() {
         return;
     }
 
-    let safe_mode = args.iter().any(|arg| arg == "--safe-mode");
     let preview_mode = args.iter().any(|arg| arg == "--try");
+    let safe_mode = args.iter().any(|arg| arg == "--safe-mode");
 
-    let cfg = DuskpaneConfig::default().sanitized();
-    let mut scheduler = BreakScheduler::new(cfg.schedule.clone(), cfg.smart_pause.clone());
-    if safe_mode {
-        scheduler.panic_reset();
-    }
-
-    let _ = scheduler.tick(0, ActivitySnapshot::default());
-    let mut spring = SpringState::new(0.0);
-    spring.set_target(1.0);
-    let _ = spring.step(SpringConfig::heads_up_enter(), 1.0 / 60.0);
-
-    let _glass = resolve_glass_spec(
-        ThemeMode::DarkObsidian,
-        GlassMaterial::Default,
-        AccessibilityFlags::default(),
-        RADIUS_WINDOW,
-    );
-
-    let tray_state = match scheduler.phase() {
-        BreakPhase::Paused { .. } if safe_mode => TrayIconState::SafeMode,
-        BreakPhase::Paused { .. } => TrayIconState::Paused,
-        BreakPhase::HeadsUp { .. } => TrayIconState::BreakDue,
-        _ if cfg.dimming.enabled => TrayIconState::NightWarmth,
-        _ => TrayIconState::Active,
+    let _guard = match SingleInstanceGuard::try_acquire() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            eprintln!("Duskpane is already running.");
+            return;
+        }
+        Err(err) => {
+            eprintln!("Duskpane startup error: {err}");
+            std::process::exit(1);
+        }
     };
 
-    if preview_mode {
-        println!(
-            "Duskpane v{} preview mode ({}).",
-            env!("CARGO_PKG_VERSION"),
-            tray_state.descriptor().tooltip
-        );
-        return;
+    if let Err(err) = app::run(RunOptions {
+        preview_mode,
+        safe_mode,
+    }) {
+        eprintln!("Duskpane runtime error: {err}");
+        std::process::exit(1);
     }
-
-    println!(
-        "Duskpane v{} ready ({}).",
-        env!("CARGO_PKG_VERSION"),
-        tray_state.descriptor().tooltip
-    );
 }
