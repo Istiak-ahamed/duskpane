@@ -16,10 +16,11 @@ mod imp {
         AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
         GetCursorPos, GetSystemMetrics, LookupIconIdFromDirectoryEx, PostMessageW,
         SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, HICON, LR_DEFAULTCOLOR,
-        MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+        MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+        WM_APP, WM_NULL,
     };
 
+    const ICO_APP: &[u8] = include_bytes!("../../../assets/icon/duskpane.ico");
     const ICO_ACTIVE: &[u8] = include_bytes!("../../../assets/icon/tray-active.ico");
     const ICO_PAUSED: &[u8] = include_bytes!("../../../assets/icon/tray-paused.ico");
     const ICO_NIGHT: &[u8] = include_bytes!("../../../assets/icon/tray-night.ico");
@@ -209,6 +210,10 @@ mod imp {
     }
 
     /// Parses an embedded multi-size `.ico` file and creates a DPI-matched `HICON`.
+    pub fn load_app_icon(target_size: i32) -> Result<HICON, String> {
+        load_icon_from_bytes(ICO_APP, target_size)
+    }
+
     fn load_state_icon(state: TrayIconState) -> Result<HICON, String> {
         let bytes = match state {
             TrayIconState::Active => ICO_ACTIVE,
@@ -219,7 +224,12 @@ mod imp {
         };
 
         let cx = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
-        let cy = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
+        load_icon_from_bytes(bytes, cx)
+    }
+
+    fn load_icon_from_bytes(bytes: &[u8], target_size: i32) -> Result<HICON, String> {
+        let cx = target_size.max(16);
+        let cy = cx;
 
         // ICO header: [reserved: u16, type: u16, count: u16] followed by 16-byte ICONDIRENTRY rows.
         if bytes.len() < 22 {
@@ -261,6 +271,6 @@ mod imp {
 }
 
 pub use imp::{
-    TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET, CMD_TAKE_BREAK,
-    CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+    load_app_icon, TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET,
+    CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
 };
