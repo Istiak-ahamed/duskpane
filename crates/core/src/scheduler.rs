@@ -80,6 +80,7 @@ pub struct BreakScheduler {
     work_elapsed_secs: u64,
     snoozes_used: u8,
     manual_paused: bool,
+    manual_break_active: bool,
     safe_mode: bool,
 }
 
@@ -97,6 +98,7 @@ impl BreakScheduler {
             work_elapsed_secs: 0,
             snoozes_used: 0,
             manual_paused: false,
+            manual_break_active: false,
             safe_mode: false,
         }
     }
@@ -130,16 +132,20 @@ impl BreakScheduler {
             return events;
         }
 
-        if let Some(reason) = self.evaluate_pause_reason(activity) {
-            if !matches!(self.phase, BreakPhase::Paused { reason: r } if r == reason) {
-                if matches!(reason, PauseReason::UserIdle | PauseReason::ScreenLocked) {
-                    self.work_elapsed_secs = 0;
-                    self.snoozes_used = 0;
+        // Never let background DND / fullscreen / idle checks cancel a break that the
+        // user explicitly triggered from the tray or dashboard.
+        if !self.manual_break_active {
+            if let Some(reason) = self.evaluate_pause_reason(activity) {
+                if !matches!(self.phase, BreakPhase::Paused { reason: r } if r == reason) {
+                    if matches!(reason, PauseReason::UserIdle | PauseReason::ScreenLocked) {
+                        self.work_elapsed_secs = 0;
+                        self.snoozes_used = 0;
+                    }
+                    self.phase = BreakPhase::Paused { reason };
+                    events.push(SchedulerEvent::Paused { reason });
                 }
-                self.phase = BreakPhase::Paused { reason };
-                events.push(SchedulerEvent::Paused { reason });
+                return events;
             }
-            return events;
         }
 
         if matches!(self.phase, BreakPhase::Paused { .. }) {
@@ -189,6 +195,7 @@ impl BreakScheduler {
             } => {
                 if dt_secs >= remaining_secs {
                     events.push(SchedulerEvent::BreakCompleted);
+                    self.manual_break_active = false;
                     self.work_elapsed_secs = 0;
                     self.snoozes_used = 0;
                     if self.schedule.cooldown_secs > 0 {
@@ -232,6 +239,7 @@ impl BreakScheduler {
             return None;
         }
 
+        self.manual_break_active = false;
         self.snoozes_used = self.snoozes_used.saturating_add(1);
         let snooze_secs = self.schedule.snooze_duration_secs;
         self.work_elapsed_secs = self.schedule.work_interval_secs.saturating_sub(snooze_secs);
@@ -251,16 +259,18 @@ impl BreakScheduler {
         ) {
             return None;
         }
+        self.manual_break_active = false;
         self.work_elapsed_secs = 0;
         self.snoozes_used = 0;
         self.phase = self.working_phase();
         Some(SchedulerEvent::BreakSkipped)
     }
 
-    /// Manually starts a break immediately (e.g., from tray menu).
+    /// Manually starts a break immediately (e.g., from tray menu or dashboard).
     pub fn trigger_break_now(&mut self) -> SchedulerEvent {
         self.manual_paused = false;
         self.safe_mode = false;
+        self.manual_break_active = true;
         let duration = self.schedule.break_duration_secs;
         self.phase = BreakPhase::BreakActive {
             elapsed_secs: 0,
@@ -271,6 +281,22 @@ impl BreakScheduler {
         }
     }
 
+    /// Triggers the floating pre-break heads-up pill immediately (for live previews).
+    pub fn trigger_heads_up_preview(&mut self) -> SchedulerEvent {
+        self.manual_paused = false;
+        self.safe_mode = false;
+        self.manual_break_active = true;
+        let heads_up = self.schedule.heads_up_secs.clamp(5, 15);
+        self.work_elapsed_secs = self.schedule.work_interval_secs.saturating_sub(heads_up);
+        self.phase = BreakPhase::HeadsUp {
+            remaining_secs: heads_up,
+            snoozes_used: self.snoozes_used,
+        };
+        SchedulerEvent::HeadsUpStarted {
+            remaining_secs: heads_up,
+        }
+    }
+
     /// Toggles manual pause.
     pub fn set_manual_pause(&mut self, paused: bool) -> Option<SchedulerEvent> {
         if self.manual_paused == paused {
@@ -278,6 +304,7 @@ impl BreakScheduler {
         }
         self.manual_paused = paused;
         if paused {
+            self.manual_break_active = false;
             self.phase = BreakPhase::Paused {
                 reason: PauseReason::Manual,
             };
@@ -295,6 +322,7 @@ impl BreakScheduler {
     pub fn panic_reset(&mut self) -> SchedulerEvent {
         self.safe_mode = true;
         self.manual_paused = true;
+        self.manual_break_active = false;
         self.work_elapsed_secs = 0;
         self.snoozes_used = 0;
         self.phase = BreakPhase::Paused {
@@ -451,6 +479,41 @@ mod tests {
                 remaining_secs: 90
             }
         );
+    }
+
+    #[test]
+    fn manual_break_is_not_cancelled_by_dnd() {
+        let smart = SmartPauseConfig {
+            pause_on_dnd: true,
+            ..SmartPauseConfig::default()
+        };
+        let mut s = BreakScheduler::new(ScheduleConfig::default(), smart);
+        let dnd = ActivitySnapshot {
+            do_not_disturb: true,
+            ..ActivitySnapshot::default()
+        };
+
+        // Background working pauses when opt-in DND is enabled
+        let ev = s.tick(1, dnd);
+        assert_eq!(
+            ev,
+            vec![SchedulerEvent::Paused {
+                reason: PauseReason::SmartDnd
+            }]
+        );
+
+        // Manually triggered break MUST continue ticking even under DND
+        s.trigger_break_now();
+        assert!(matches!(s.phase(), BreakPhase::BreakActive { .. }));
+        let ev = s.tick(5, dnd);
+        assert!(ev.is_empty());
+        assert!(matches!(
+            s.phase(),
+            BreakPhase::BreakActive {
+                elapsed_secs: 5,
+                ..
+            }
+        ));
     }
 
     #[test]

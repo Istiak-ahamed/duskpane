@@ -1,27 +1,35 @@
 //! Adaptive 5-state Windows system tray icon and context menu.
+//!
+//! Embeds crisp multi-size `.ico` assets for every state and fixes classic Win32
+//! `TrackPopupMenu` dismissal via `WM_NULL` (KB135788).
 
 #[allow(unsafe_code)]
 mod imp {
-    use duskpane_compose::{Rgba, TrayIconState};
+    use duskpane_compose::TrayIconState;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HWND, POINT};
-    use windows::Win32::Graphics::Gdi::{
-        CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HGDIOBJ,
-    };
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
     use windows::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
         NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-        SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_SEPARATOR, MF_STRING,
-        TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP,
+        AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+        GetCursorPos, GetSystemMetrics, LookupIconIdFromDirectoryEx, PostMessageW,
+        SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, HICON, LR_DEFAULTCOLOR,
+        MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RIGHTBUTTON, WM_APP, WM_NULL,
     };
+
+    const ICO_ACTIVE: &[u8] = include_bytes!("../../../assets/icon/tray-active.ico");
+    const ICO_PAUSED: &[u8] = include_bytes!("../../../assets/icon/tray-paused.ico");
+    const ICO_NIGHT: &[u8] = include_bytes!("../../../assets/icon/tray-night.ico");
+    const ICO_BREAK: &[u8] = include_bytes!("../../../assets/icon/tray-break.ico");
+    const ICO_SAFE: &[u8] = include_bytes!("../../../assets/icon/tray-safe.ico");
 
     /// Custom window message fired when the user interacts with the tray icon.
     pub const WM_APP_TRAY: u32 = WM_APP + 0x20;
 
+    pub const CMD_OPEN_DASHBOARD: usize = 1000;
     pub const CMD_TAKE_BREAK: usize = 1001;
     pub const CMD_TOGGLE_WARMTH: usize = 1002;
     pub const CMD_TOGGLE_THEME: usize = 1003;
@@ -32,7 +40,7 @@ mod imp {
 
     const TRAY_UID: u32 = 1;
 
-    /// Owns the shell notification icon and its synthesized per-state `HICON`.
+    /// Owns the shell notification icon and its per-state `HICON`.
     pub struct TrayController {
         hwnd: HWND,
         state: TrayIconState,
@@ -42,7 +50,7 @@ mod imp {
 
     impl TrayController {
         pub fn new(hwnd: HWND, initial_state: TrayIconState) -> Result<Self, String> {
-            let icon = synthesize_state_icon(initial_state)?;
+            let icon = load_state_icon(initial_state)?;
             let mut ctrl = Self {
                 hwnd,
                 state: initial_state,
@@ -58,7 +66,7 @@ mod imp {
             if self.state == next {
                 return;
             }
-            if let Ok(new_icon) = synthesize_state_icon(next) {
+            if let Ok(new_icon) = load_state_icon(next) {
                 let old = self.icon;
                 self.icon = new_icon;
                 self.state = next;
@@ -79,6 +87,15 @@ mod imp {
                 let Ok(menu) = CreatePopupMenu() else {
                     return;
                 };
+
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    CMD_OPEN_DASHBOARD,
+                    w!("Open Duskpane Dashboard"),
+                );
+                let _ = SetMenuDefaultItem(menu, CMD_OPEN_DASHBOARD as u32, 0);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
                 let _ = AppendMenuW(
                     menu,
@@ -131,13 +148,15 @@ mod imp {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = TrackPopupMenu(
                     menu,
-                    TPM_LEFTALIGN | TPM_BOTTOMALIGN,
+                    TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
                     pt.x,
                     pt.y,
                     Some(0),
                     self.hwnd,
                     None,
                 );
+                // Required by Win32 shell documentation so the popup menu dismisses cleanly.
+                let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
                 let _ = DestroyMenu(menu);
             }
         }
@@ -189,94 +208,59 @@ mod imp {
         }
     }
 
-    /// Synthesizes a clean 16x16 BGRA tray icon for the given [`TrayIconState`].
-    fn synthesize_state_icon(state: TrayIconState) -> Result<HICON, String> {
-        const SIZE: i32 = 16;
-        let desc = state.descriptor();
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap_or(40),
-                biWidth: SIZE,
-                biHeight: -SIZE,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
+    /// Parses an embedded multi-size `.ico` file and creates a DPI-matched `HICON`.
+    fn load_state_icon(state: TrayIconState) -> Result<HICON, String> {
+        let bytes = match state {
+            TrayIconState::Active => ICO_ACTIVE,
+            TrayIconState::Paused => ICO_PAUSED,
+            TrayIconState::NightWarmth => ICO_NIGHT,
+            TrayIconState::BreakDue => ICO_BREAK,
+            TrayIconState::SafeMode => ICO_SAFE,
         };
 
-        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-        let hbm_color = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
-            .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
+        let cx = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let cy = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
 
-        if bits.is_null() {
-            let _ = unsafe { DeleteObject(HGDIOBJ(hbm_color.0)) };
-            return Err("DIB pixel buffer is null".to_owned());
+        // ICO header: [reserved: u16, type: u16, count: u16] followed by 16-byte ICONDIRENTRY rows.
+        if bytes.len() < 22 {
+            return Err("invalid embedded ICO buffer".to_owned());
+        }
+        let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        if count == 0 || bytes.len() < 6 + count * 16 {
+            return Err("truncated embedded ICO directory".to_owned());
         }
 
-        let pixels = unsafe {
-            core::slice::from_raw_parts_mut(bits.cast::<u8>(), (SIZE * SIZE * 4) as usize)
-        };
-
-        let accent = desc.accent.unwrap_or(Rgba::rgb(0xD4, 0xD4, 0xD8));
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let idx = ((y * SIZE + x) * 4) as usize;
-                let in_box = (2..=13).contains(&x) && (2..=13).contains(&y);
-                let is_corner = (x == 2 || x == 13) && (y == 2 || y == 13);
-                let is_border = in_box && !is_corner && (x == 2 || x == 13 || y == 2 || y == 13);
-
-                let is_slash = desc.slash_indicator && (x - y).abs() <= 1 && in_box;
-                let is_badge =
-                    desc.accent.is_some() && (10..=13).contains(&x) && (10..=13).contains(&y);
-
-                let px = if is_slash || is_badge {
-                    accent
-                } else if is_border {
-                    if desc.pulsing_rim {
-                        accent
-                    } else {
-                        Rgba::new(220, 220, 228, 220)
-                    }
-                } else if in_box && !is_corner && !desc.hollow_outline {
-                    if matches!(state, TrayIconState::NightWarmth) && (6..=9).contains(&y) {
-                        Rgba::new(accent.r, accent.g, accent.b, 210)
-                    } else {
-                        Rgba::new(20, 20, 26, 235)
-                    }
-                } else {
-                    Rgba::new(0, 0, 0, 0)
-                };
-
-                pixels[idx] = px.b;
-                pixels[idx + 1] = px.g;
-                pixels[idx + 2] = px.r;
-                pixels[idx + 3] = px.a;
+        // Pick the icon image whose width is closest to the target small-icon size.
+        let mut best_slice: Option<&[u8]> = None;
+        let mut best_diff = i32::MAX;
+        for i in 0..count {
+            let entry = &bytes[6 + i * 16..6 + (i + 1) * 16];
+            let w = if entry[0] == 0 {
+                256
+            } else {
+                i32::from(entry[0])
+            };
+            let img_len = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let img_off = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            if img_off + img_len <= bytes.len() {
+                let diff = (w - cx).abs();
+                if diff < best_diff {
+                    best_diff = diff;
+                    best_slice = Some(&bytes[img_off..img_off + img_len]);
+                }
             }
         }
 
-        let mask_bytes = [0u8; 32];
-        let hbm_mask = unsafe { CreateBitmap(SIZE, SIZE, 1, 1, Some(mask_bytes.as_ptr().cast())) };
-        let icon_info = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: hbm_mask,
-            hbmColor: hbm_color,
-        };
-
-        let hicon = unsafe { CreateIconIndirect(&icon_info) }
-            .map_err(|e| format!("CreateIconIndirect failed: {e}"));
-
-        let _ = unsafe { DeleteObject(HGDIOBJ(hbm_color.0)) };
-        let _ = unsafe { DeleteObject(HGDIOBJ(hbm_mask.0)) };
-        hicon
+        let img_data = best_slice.ok_or_else(|| "no valid icon entry found".to_owned())?;
+        // Keep LookupIconIdFromDirectoryEx referenced only if needed; CreateIconFromResourceEx
+        // accepts raw PNG-compressed or DIB icon image bytes directly on Windows Vista+.
+        let _ = LookupIconIdFromDirectoryEx;
+        unsafe { CreateIconFromResourceEx(img_data, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR) }
+            .map_err(|e| format!("CreateIconFromResourceEx failed: {e}"))
     }
 }
 
 pub use imp::{
-    TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE,
-    CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+    TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET, CMD_TAKE_BREAK,
+    CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
 };

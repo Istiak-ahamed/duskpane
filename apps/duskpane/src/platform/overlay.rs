@@ -1,7 +1,7 @@
 //! HDR-safe click-through layered software dim/warmth overlay.
 //!
-//! Never uses `SetDeviceGammaRamp`; spans the entire virtual desktop across
-//! multi-monitor setups and cleanly hides/destroys itself on drop.
+//! Never uses `SetDeviceGammaRamp`; respects Windows 11 auto-hide taskbar edges
+//! so hovering to reveal the taskbar and system tray always works smoothly.
 
 #[allow(unsafe_code)]
 mod imp {
@@ -13,6 +13,10 @@ mod imp {
         PAINTSTRUCT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Shell::{
+        SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
+        ABS_AUTOHIDE, APPBARDATA,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowLongPtrW,
         RegisterClassExW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -30,6 +34,7 @@ mod imp {
         visible: bool,
         color_ref: u32,
         alpha: u8,
+        last_rect: (i32, i32, i32, i32),
     }
 
     impl DimOverlay {
@@ -49,7 +54,7 @@ mod imp {
                 let _ = RegisterClassExW(&wc);
             }
 
-            let (x, y, w, h) = virtual_screen_rect();
+            let rect = taskbar_safe_virtual_rect();
             let ex_style = WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_TOPMOST
@@ -62,10 +67,10 @@ mod imp {
                     OVERLAY_CLASS,
                     w!("Duskpane Overlay"),
                     WS_POPUP,
-                    x,
-                    y,
-                    w,
-                    h,
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
                     None,
                     None,
                     Some(hinstance),
@@ -79,12 +84,13 @@ mod imp {
                 visible: false,
                 color_ref: 0,
                 alpha: 0,
+                last_rect: rect,
             })
         }
 
         /// Applies the desired dimming and warmth state, or hides the overlay when disabled.
         pub fn apply(&mut self, enabled: bool, kelvin: u16, dim_opacity: f32) {
-            if !enabled || dim_opacity <= 0.001 && kelvin >= 6450 {
+            if !enabled || (dim_opacity <= 0.001 && kelvin >= 6450) {
                 self.hide();
                 return;
             }
@@ -113,20 +119,23 @@ mod imp {
                 }
             }
 
-            let (x, y, w, h) = virtual_screen_rect();
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            let rect = taskbar_safe_virtual_rect();
+            if rect != self.last_rect || !self.visible {
+                self.last_rect = rect;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOPMOST),
+                        rect.0,
+                        rect.1,
+                        rect.2,
+                        rect.3,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
+                self.visible = true;
             }
-            self.visible = true;
         }
 
         /// Immediately hides the overlay without touching hardware gamma ramps.
@@ -149,15 +158,57 @@ mod imp {
         }
     }
 
-    fn virtual_screen_rect() -> (i32, i32, i32, i32) {
-        unsafe {
-            (
-                GetSystemMetrics(SM_XVIRTUALSCREEN),
-                GetSystemMetrics(SM_YVIRTUALSCREEN),
-                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
-            )
+    /// Computes the virtual screen rect inset along any auto-hide taskbar edge (and at least
+    /// 1px shorter than exact full-monitor height) so Windows 11 Explorer never treats the
+    /// overlay as a fullscreen app and never suppresses auto-hide taskbar hover-to-reveal.
+    #[must_use]
+    pub fn taskbar_safe_virtual_rect() -> (i32, i32, i32, i32) {
+        let mut x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let mut y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let mut w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(2);
+        let mut h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(2);
+
+        let mut abd = APPBARDATA {
+            cbSize: u32::try_from(std::mem::size_of::<APPBARDATA>()).unwrap_or(48),
+            ..Default::default()
+        };
+        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) };
+        let autohide = (state & (ABS_AUTOHIDE as usize)) != 0;
+
+        if autohide {
+            let mut pos = APPBARDATA {
+                cbSize: u32::try_from(std::mem::size_of::<APPBARDATA>()).unwrap_or(48),
+                ..Default::default()
+            };
+            let got_pos = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos) } != 0;
+            let clearance = 4;
+            if got_pos {
+                match pos.uEdge {
+                    ABE_TOP => {
+                        y += clearance;
+                        h = (h - clearance).max(1);
+                    }
+                    ABE_LEFT => {
+                        x += clearance;
+                        w = (w - clearance).max(1);
+                    }
+                    ABE_RIGHT => {
+                        w = (w - clearance).max(1);
+                    }
+                    _ => {
+                        h = (h - clearance).max(1);
+                    }
+                }
+            } else {
+                h = (h - clearance).max(1);
+            }
+        } else {
+            // Leave 1px off full monitor height so Explorer never classifies the overlay
+            // as an exclusive fullscreen window.
+            h = (h - 1).max(1);
         }
+
+        (x, y, w, h)
     }
 
     unsafe extern "system" fn overlay_wnd_proc(
@@ -189,4 +240,4 @@ mod imp {
     }
 }
 
-pub use imp::DimOverlay;
+pub use imp::{taskbar_safe_virtual_rect, DimOverlay};

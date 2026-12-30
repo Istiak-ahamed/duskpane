@@ -25,8 +25,8 @@ mod imp {
     use crate::platform::overlay::DimOverlay;
     use crate::platform::pause::sample_activity;
     use crate::tray::{
-        TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK,
-        CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+        TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_OPEN_DASHBOARD, CMD_PANIC_RESET,
+        CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
     };
     use crate::ui::break_hud::{
         BreakHudController, HudRenderParams, HUD_ACTION_SKIP, HUD_ACTION_SNOOZE,
@@ -392,6 +392,9 @@ mod imp {
                 WM_COMMAND => {
                     let cmd = wparam.0 & 0xFFFF;
                     match cmd {
+                        CMD_OPEN_DASHBOARD => {
+                            state.sync_outputs(1.0 / 60.0);
+                        }
                         CMD_TAKE_BREAK => {
                             state.scheduler.trigger_break_now();
                             state.sync_outputs(1.0 / 60.0);

@@ -239,6 +239,7 @@ mod imp {
 
     /// Applies Windows 11 DWM backdrop blur (`DWMSBT_TRANSIENTWINDOW`), dark mode,
     /// corner rounding, and full-bleed glass frame extension.
+    #[allow(dead_code)]
     pub fn configure_dwm_glass(
         hwnd: HWND,
         theme: ThemeMode,
@@ -438,6 +439,7 @@ mod imp {
     }
 }
 
+#[allow(unused_imports)]
 pub use imp::{
     configure_dwm_glass, create_grain_brush, to_d2d_color, window_dpi, GpuCompositor, WindowSurface,
 };
