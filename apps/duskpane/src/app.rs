@@ -337,8 +337,12 @@ mod imp {
                     self.set_toast("Heads-up pill preview active");
                 }
                 DASH_TOGGLE_PAUSE => {
-                    let paused = matches!(self.scheduler.phase(), BreakPhase::Paused { .. });
-                    self.scheduler.set_manual_pause(!paused);
+                    let ev = self.scheduler.toggle_pause_resume();
+                    self.set_toast(if matches!(ev, SchedulerEvent::Resumed) {
+                        "Protection resumed"
+                    } else {
+                        "Break timer paused"
+                    });
                 }
                 DASH_TOGGLE_WARMTH => {
                     self.config.dimming.enabled = !self.config.dimming.enabled;
@@ -437,6 +441,9 @@ mod imp {
                 DASH_REOPEN_ONBOARDING => {
                     self.config.onboarding_completed = false;
                     self.save_config_if_allowed();
+                    if let Some(dash) = &self.dashboard {
+                        dash.open_welcome_guide();
+                    }
                 }
                 DASH_PANIC_RESET => {
                     self.scheduler.panic_reset();
@@ -862,9 +869,12 @@ mod imp {
                             state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_TOGGLE_PAUSE => {
-                            let paused =
-                                matches!(state.scheduler.phase(), BreakPhase::Paused { .. });
-                            state.scheduler.set_manual_pause(!paused);
+                            let ev = state.scheduler.toggle_pause_resume();
+                            state.set_toast(if matches!(ev, SchedulerEvent::Resumed) {
+                                "Protection resumed"
+                            } else {
+                                "Break timer paused"
+                            });
                             state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_PANIC_RESET => {
