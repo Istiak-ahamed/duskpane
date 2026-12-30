@@ -41,9 +41,9 @@ mod imp {
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
+    use crate::platform::overlay::taskbar_safe_virtual_rect;
     use crate::ui::dcomp::{
-        configure_dwm_glass, create_grain_brush, to_d2d_color, window_dpi, GpuCompositor,
-        WindowSurface,
+        create_grain_brush, to_d2d_color, window_dpi, GpuCompositor, WindowSurface,
     };
 
     const PILL_CLASS: windows::core::PCWSTR = w!("DuskpaneHeadsUpPillWindow");
@@ -341,8 +341,8 @@ mod imp {
             {
                 return;
             }
-            configure_dwm_glass(self.pill_hwnd, theme, a11y, false);
-            configure_dwm_glass(self.break_hwnd, theme, a11y, false);
+            // Borderless DirectComposition (`WS_EX_NOREDIRECTIONBITMAP`) surfaces composite
+            // directly with premultiplied alpha without conflicting DWM system backdrop styles.
             self.last_theme = Some(theme);
             self.last_reduce_transparency = Some(a11y.reduce_transparency);
         }
@@ -387,11 +387,10 @@ mod imp {
             if !self.break_visible {
                 self.break_elapsed_ms = 0.0;
                 self.breath_clock_secs = 0.0;
-                let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
-                let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+                let (vx, vy, vw, vh) = taskbar_safe_virtual_rect();
                 let _ = self
                     .gpu
-                    .resize_surface(&mut self.break_surface, w as u32, h as u32);
+                    .resize_surface(&mut self.break_surface, vw as u32, vh as u32);
                 let dpi = window_dpi(self.break_hwnd);
                 unsafe {
                     (*self.break_input).dpi = dpi;
@@ -399,10 +398,10 @@ mod imp {
                     let _ = SetWindowPos(
                         self.break_hwnd,
                         Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        w,
-                        h,
+                        vx,
+                        vy,
+                        vw,
+                        vh,
                         SWP_SHOWWINDOW,
                     );
                     let _ = ShowWindow(self.break_hwnd, SW_SHOW);

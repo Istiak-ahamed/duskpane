@@ -142,7 +142,8 @@ impl Default for SmartPauseConfig {
     fn default() -> Self {
         Self {
             pause_on_fullscreen: true,
-            pause_on_dnd: true,
+            // Opt-in because many Windows 11 users keep Focus Assist / DND enabled all day.
+            pause_on_dnd: false,
             idle_reset_secs: 180,
         }
     }
