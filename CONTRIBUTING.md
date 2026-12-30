@@ -2,6 +2,11 @@
 
 Thank you for helping make Duskpane a calm, fast, and reliable open-source eye-care utility for Windows 11!
 
+For deeper technical details, see the Developer Guide in [`docs/dev/`](docs/README.md):
+- [Architecture Overview](docs/dev/architecture.md)
+- [Building & Packaging](docs/dev/building-and-packaging.md)
+- [Contributor Guide](docs/dev/contributing-guide.md)
+
 ## Quick Start
 
 1. **Fork & clone** the repository:
