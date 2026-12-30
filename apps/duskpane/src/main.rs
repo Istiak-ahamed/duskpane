@@ -10,6 +10,8 @@ mod tray;
 mod ui;
 mod updater;
 
+use std::io::Write;
+
 use duskpane_core::DuskpaneConfig;
 
 use crate::app::RunOptions;
@@ -19,9 +21,17 @@ use crate::platform::instance::SingleInstanceGuard;
 fn attach_parent_console_if_cli() {
     #[cfg(all(windows, not(debug_assertions)))]
     unsafe {
-        let _ = windows::Win32::System::Console::AttachConsole(
-            windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
-        );
+        use windows::Win32::System::Console::{
+            AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+        };
+        // Only attach to the parent console when stdout is not already redirected
+        // to a valid pipe/file handle (e.g., PowerShell pipelines).
+        let has_stdout = GetStdHandle(STD_OUTPUT_HANDLE)
+            .map(|h| !h.is_invalid() && !h.0.is_null())
+            .unwrap_or(false);
+        if !has_stdout {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
 }
 
@@ -31,12 +41,14 @@ fn main() {
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         attach_parent_console_if_cli();
         println!("duskpane {}", env!("CARGO_PKG_VERSION"));
+        let _ = std::io::stdout().flush();
         return;
     }
 
     if args.iter().any(|arg| arg == "--restore") {
         attach_parent_console_if_cli();
         println!("Duskpane: overlay and display state verified clean.");
+        let _ = std::io::stdout().flush();
         return;
     }
 
@@ -45,6 +57,7 @@ fn main() {
         let cfg = DuskpaneConfig::default();
         if let Ok(json) = cfg.to_json_pretty() {
             println!("{json}");
+            let _ = std::io::stdout().flush();
         }
         return;
     }

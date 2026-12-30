@@ -46,10 +46,10 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
-        GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor,
-        SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HTCAPTION, IDC_ARROW,
-        IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
+        SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA,
+        HTCAPTION, IDC_ARROW, IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
         WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SIZE, WNDCLASSEXW,
         WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     };
@@ -320,12 +320,14 @@ mod imp {
             }
         }
 
-        /// Updates the Dashboard state and triggers a crisp Direct2D redraw.
+        /// Updates the Dashboard state and triggers a crisp Direct2D redraw when visible.
         pub fn update(&self, model: DashboardModel) {
             unsafe {
                 (*self.inner).model = model;
-                (*self.inner).sync_dwm();
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
+                if IsWindowVisible(self.hwnd).as_bool() {
+                    (*self.inner).sync_dwm();
+                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                }
             }
         }
     }
@@ -2891,6 +2893,7 @@ mod imp {
                                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
                             }
                             HitKind::WindowClose => {
+                                inner.rt = None;
                                 let _ = ShowWindow(hwnd, SW_HIDE);
                             }
                             HitKind::Action { cmd, arg } => {
@@ -2922,7 +2925,8 @@ mod imp {
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
-                    // Closing the Dashboard hides to system tray cleanly without quitting Duskpane.
+                    // Closing the Dashboard releases its D2D render target and hides to tray.
+                    inner.rt = None;
                     let _ = ShowWindow(hwnd, SW_HIDE);
                     return LRESULT(0);
                 }
