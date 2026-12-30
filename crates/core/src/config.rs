@@ -162,6 +162,7 @@ pub struct DuskpaneConfig {
     pub panic_hotkey: String,
     pub autostart: bool,
     pub opt_in_update_check: bool,
+    pub onboarding_completed: bool,
 }
 
 impl Default for DuskpaneConfig {
@@ -176,6 +177,7 @@ impl Default for DuskpaneConfig {
             panic_hotkey: "Ctrl+Alt+Shift+Escape".to_owned(),
             autostart: false,
             opt_in_update_check: false,
+            onboarding_completed: false,
         }
     }
 }

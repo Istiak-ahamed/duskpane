@@ -49,12 +49,13 @@ fn main() {
 
     let preview_mode = args.iter().any(|arg| arg == "--try");
     let safe_mode = args.iter().any(|arg| arg == "--safe-mode");
+    let start_minimized = args.iter().any(|arg| arg == "--minimized");
 
     let _guard = match SingleInstanceGuard::try_acquire() {
         Ok(Some(guard)) => guard,
         Ok(None) => {
-            attach_parent_console_if_cli();
-            eprintln!("Duskpane is already running.");
+            // Focus the existing instance's Dashboard instead of exiting silently.
+            SingleInstanceGuard::notify_existing_instance();
             return;
         }
         Err(err) => {
@@ -67,6 +68,7 @@ fn main() {
     if let Err(err) = app::run(RunOptions {
         preview_mode,
         safe_mode,
+        start_minimized,
     }) {
         attach_parent_console_if_cli();
         eprintln!("Duskpane runtime error: {err}");

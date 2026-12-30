@@ -7,7 +7,8 @@ mod imp {
 
     use duskpane_compose::{AccessibilityFlags, GlassMaterial, ThemeMode, TrayIconState};
     use duskpane_core::{
-        BreakPhase, BreakScheduler, DuskpaneConfig, GlassPreset, PauseReason, ThemePreset,
+        BreakPhase, BreakScheduler, DuskpaneConfig, GlassPreset, PauseReason, ProfilePreset,
+        ScheduleConfig, ThemePreset,
     };
     use duskpane_motion::{SpringConfig, SpringState};
     use windows::core::w;
@@ -17,11 +18,13 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer,
         SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+        WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+        WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     };
 
     use crate::hotkeys::{PanicHotkey, PANIC_HOTKEY_ID};
     use crate::platform::a11y::query_accessibility_flags;
+    use crate::platform::instance::{CONTROLLER_CLASS_NAME, WM_APP_SHOW_DASHBOARD};
     use crate::platform::overlay::DimOverlay;
     use crate::platform::pause::sample_activity;
     use crate::tray::{
@@ -32,8 +35,15 @@ mod imp {
         BreakHudController, HudRenderParams, HUD_ACTION_SKIP, HUD_ACTION_SNOOZE,
         HUD_ACTION_START_NOW, WM_APP_HUD_ACTION,
     };
+    use crate::ui::dashboard::{
+        DashboardModel, DashboardWindow, DASH_CYCLE_GLASS, DASH_DISMISS_ONBOARDING,
+        DASH_PANIC_RESET, DASH_PREVIEW_PILL, DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS,
+        DASH_SET_DIM_PERCENT, DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_STEP_BREAK_SEC,
+        DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_PAUSE,
+        DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS, DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH,
+        WM_APP_DASHBOARD_ACTION,
+    };
 
-    const APP_CLASS: windows::core::PCWSTR = w!("DuskpaneControllerWindow");
     const TICK_TIMER_ID: usize = 1;
     const ANIM_TIMER_ID: usize = 2;
     const ANIM_INTERVAL_MS: u32 = 16;
@@ -44,6 +54,7 @@ mod imp {
     pub struct RunOptions {
         pub preview_mode: bool,
         pub safe_mode: bool,
+        pub start_minimized: bool,
     }
 
     struct AppState {
@@ -53,6 +64,7 @@ mod imp {
         scheduler: BreakScheduler,
         overlay: DimOverlay,
         hud: Option<BreakHudController>,
+        dashboard: Option<DashboardWindow>,
         warmth_spring: SpringState,
         tray: TrayController,
         _hotkey: Option<PanicHotkey>,
@@ -60,6 +72,7 @@ mod imp {
         preview_elapsed_secs: u64,
         anim_timer_active: bool,
         last_anim_instant: Instant,
+        status_toast: Option<(String, u8)>,
     }
 
     impl AppState {
@@ -83,6 +96,26 @@ mod imp {
                 GlassPreset::Clear => "Clear",
                 GlassPreset::Default => "Default",
                 GlassPreset::Tinted => "Tinted",
+            }
+        }
+
+        fn set_toast(&mut self, msg: impl Into<String>) {
+            self.status_toast = Some((msg.into(), 4));
+        }
+
+        fn dashboard_model(&self) -> DashboardModel {
+            DashboardModel {
+                config: self.config.clone(),
+                phase: self.scheduler.phase(),
+                a11y: self.a11y,
+                status_toast: self.status_toast.as_ref().map(|(m, _)| m.clone()),
+            }
+        }
+
+        fn show_dashboard(&mut self) {
+            if let Some(dash) = &self.dashboard {
+                dash.update(self.dashboard_model());
+                dash.show();
             }
         }
 
@@ -151,6 +184,11 @@ mod imp {
                 _ => TrayIconState::Active,
             };
             self.tray.set_state(tray_state);
+
+            if let Some(dash) = &self.dashboard {
+                dash.update(self.dashboard_model());
+            }
+
             self.sync_animation_timer();
         }
 
@@ -189,14 +227,142 @@ mod imp {
                 }
             }
         }
+
+        fn handle_dashboard_action(&mut self, cmd: usize, arg: isize) {
+            match cmd {
+                DASH_TAKE_BREAK => {
+                    self.scheduler.trigger_break_now();
+                }
+                DASH_PREVIEW_PILL => {
+                    self.scheduler.trigger_heads_up_preview();
+                    self.set_toast("Heads-up pill preview active");
+                }
+                DASH_TOGGLE_PAUSE => {
+                    let paused = matches!(self.scheduler.phase(), BreakPhase::Paused { .. });
+                    self.scheduler.set_manual_pause(!paused);
+                }
+                DASH_TOGGLE_WARMTH => {
+                    self.config.dimming.enabled = !self.config.dimming.enabled;
+                    self.save_config_if_allowed();
+                }
+                DASH_SET_DIM_PERCENT => {
+                    let pct = (arg as f32).clamp(0.0, 78.0);
+                    self.config.dimming.dim_opacity = pct / 100.0;
+                    self.config.dimming.enabled = true;
+                    self.save_config_if_allowed();
+                }
+                DASH_SET_KELVIN => {
+                    self.config.dimming.warmth_kelvin = (arg as u16).clamp(2700, 6500);
+                    self.config.dimming.enabled = true;
+                    self.save_config_if_allowed();
+                }
+                DASH_TOGGLE_THEME => {
+                    self.config.theme = match self.config.theme {
+                        ThemePreset::DarkObsidian => ThemePreset::LightDaytime,
+                        ThemePreset::LightDaytime => ThemePreset::DarkObsidian,
+                    };
+                    self.save_config_if_allowed();
+                }
+                DASH_CYCLE_GLASS => {
+                    self.config.glass = match self.config.glass {
+                        GlassPreset::Clear => GlassPreset::Default,
+                        GlassPreset::Default => GlassPreset::Tinted,
+                        GlassPreset::Tinted => GlassPreset::Clear,
+                    };
+                    self.save_config_if_allowed();
+                }
+                DASH_SET_PROFILE => {
+                    let preset = match arg {
+                        1 => ProfilePreset::Classic202020,
+                        2 => ProfilePreset::DeepFocus,
+                        _ => ProfilePreset::SmallRoomEyesClosed,
+                    };
+                    self.config.schedule = ScheduleConfig::for_profile(preset);
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                    self.set_toast("Schedule profile updated");
+                }
+                DASH_STEP_WORK_MIN => {
+                    let mins = (self.config.schedule.work_interval_secs / 60) as isize + arg;
+                    self.config.schedule.work_interval_secs = (mins.clamp(5, 90) as u64) * 60;
+                    self.config.schedule.profile = ProfilePreset::Custom;
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                }
+                DASH_STEP_BREAK_SEC => {
+                    let secs = self.config.schedule.break_duration_secs as isize + arg;
+                    self.config.schedule.break_duration_secs = secs.clamp(10, 120) as u64;
+                    self.config.schedule.profile = ProfilePreset::Custom;
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                }
+                DASH_STEP_HEADS_UP => {
+                    let secs = self.config.schedule.heads_up_secs as isize + arg;
+                    self.config.schedule.heads_up_secs = secs.clamp(5, 30) as u64;
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                }
+                DASH_TOGGLE_SMART_FS => {
+                    self.config.smart_pause.pause_on_fullscreen =
+                        !self.config.smart_pause.pause_on_fullscreen;
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                }
+                DASH_TOGGLE_SMART_DND => {
+                    self.config.smart_pause.pause_on_dnd = !self.config.smart_pause.pause_on_dnd;
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                }
+                DASH_DISMISS_ONBOARDING => {
+                    self.config.onboarding_completed = true;
+                    self.save_config_if_allowed();
+                }
+                DASH_REOPEN_ONBOARDING => {
+                    self.config.onboarding_completed = false;
+                    self.save_config_if_allowed();
+                }
+                DASH_PANIC_RESET => {
+                    self.scheduler.panic_reset();
+                    self.config.dimming.enabled = false;
+                    self.set_toast("Safe Restore complete");
+                }
+                DASH_RESET_DEFAULTS => {
+                    self.config = DuskpaneConfig::default();
+                    self.scheduler.update_config(
+                        self.config.schedule.clone(),
+                        self.config.smart_pause.clone(),
+                    );
+                    self.save_config_if_allowed();
+                    self.set_toast("Defaults restored");
+                }
+                _ => {}
+            }
+            self.sync_outputs(1.0 / 60.0);
+        }
     }
 
     /// Runs the native Win32 message loop until the user exits (or 60s expires in `--try`).
     pub fn run(options: RunOptions) -> Result<(), String> {
         let mut config = if options.preview_mode {
             let mut preview = DuskpaneConfig::default();
-            // In sandboxed `--try` preview, trigger heads-up within seconds so users can
-            // experience both the floating pill and the calm Liquid Glass break overlay.
             preview.schedule.work_interval_secs = 60;
             preview.schedule.heads_up_secs = 8;
             preview.schedule.break_duration_secs = 15;
@@ -214,7 +380,7 @@ mod imp {
             cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(80),
             lpfnWndProc: Some(app_wnd_proc),
             hInstance: hinstance,
-            lpszClassName: APP_CLASS,
+            lpszClassName: CONTROLLER_CLASS_NAME,
             ..Default::default()
         };
         unsafe {
@@ -224,7 +390,7 @@ mod imp {
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                APP_CLASS,
+                CONTROLLER_CLASS_NAME,
                 w!("Duskpane"),
                 WINDOW_STYLE(0),
                 0,
@@ -244,12 +410,20 @@ mod imp {
         if options.safe_mode {
             scheduler.panic_reset();
         } else if options.preview_mode {
-            // Fast-forward to 2 seconds before the pre-break heads-up pill enters.
             let _ = scheduler.tick(50, duskpane_core::ActivitySnapshot::default());
         }
 
         let overlay = DimOverlay::new()?;
         let hud = BreakHudController::new(hwnd).ok();
+        let a11y = query_accessibility_flags();
+        let initial_model = DashboardModel {
+            config: config.clone(),
+            phase: scheduler.phase(),
+            a11y,
+            status_toast: None,
+        };
+        let dashboard = DashboardWindow::new(hwnd, initial_model).ok();
+
         let initial_tray = if options.safe_mode {
             TrayIconState::SafeMode
         } else if config.dimming.enabled {
@@ -259,7 +433,6 @@ mod imp {
         };
         let tray = TrayController::new(hwnd, initial_tray)?;
         let hotkey = PanicHotkey::register(hwnd).ok();
-        let a11y = query_accessibility_flags();
 
         let mut state = Box::new(AppState {
             hwnd,
@@ -268,6 +441,7 @@ mod imp {
             scheduler,
             overlay,
             hud,
+            dashboard,
             warmth_spring: SpringState::new(0.0),
             tray,
             _hotkey: hotkey,
@@ -275,8 +449,13 @@ mod imp {
             preview_elapsed_secs: 0,
             anim_timer_active: false,
             last_anim_instant: Instant::now(),
+            status_toast: None,
         });
         state.sync_outputs(1.0 / 60.0);
+
+        if !options.start_minimized {
+            state.show_dashboard();
+        }
 
         let state_ptr = Box::into_raw(state);
         unsafe {
@@ -326,6 +505,14 @@ mod imp {
             let state = &mut *state_ptr;
             match msg {
                 WM_TIMER if wparam.0 == TICK_TIMER_ID => {
+                    if let Some((_, ttl)) = state.status_toast.as_mut() {
+                        if *ttl <= 1 {
+                            state.status_toast = None;
+                        } else {
+                            *ttl -= 1;
+                        }
+                    }
+
                     let activity = sample_activity();
                     let _events = state.scheduler.tick(1, activity);
                     state.sync_outputs(1.0 / 60.0);
@@ -356,7 +543,16 @@ mod imp {
                 WM_HOTKEY if wparam.0 as i32 == PANIC_HOTKEY_ID => {
                     state.scheduler.panic_reset();
                     state.config.dimming.enabled = false;
+                    state.set_toast("Panic kill-switch restored display");
                     state.sync_outputs(1.0 / 60.0);
+                    return LRESULT(0);
+                }
+                WM_APP_SHOW_DASHBOARD => {
+                    state.show_dashboard();
+                    return LRESULT(0);
+                }
+                WM_APP_DASHBOARD_ACTION => {
+                    state.handle_dashboard_action(wparam.0, lparam.0);
                     return LRESULT(0);
                 }
                 WM_APP_HUD_ACTION => {
@@ -376,7 +572,10 @@ mod imp {
                     return LRESULT(0);
                 }
                 WM_APP_TRAY => {
-                    if lparam.0 as u32 == WM_RBUTTONUP {
+                    let event = lparam.0 as u32;
+                    if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+                        state.show_dashboard();
+                    } else if event == WM_RBUTTONUP {
                         let paused = matches!(state.scheduler.phase(), BreakPhase::Paused { .. });
                         let is_light = matches!(state.config.theme, ThemePreset::LightDaytime);
                         let glass = state.glass_label();
@@ -393,7 +592,7 @@ mod imp {
                     let cmd = wparam.0 & 0xFFFF;
                     match cmd {
                         CMD_OPEN_DASHBOARD => {
-                            state.sync_outputs(1.0 / 60.0);
+                            state.show_dashboard();
                         }
                         CMD_TAKE_BREAK => {
                             state.scheduler.trigger_break_now();
