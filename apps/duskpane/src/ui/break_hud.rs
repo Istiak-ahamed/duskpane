@@ -684,11 +684,18 @@ mod imp {
                     dc.FillRectangle(&full_rect, &bg_brush);
                 }
 
-                // Centered Liquid Glass Sanctuary Card
-                let card_w = 460.0_f32.min(width_dip - 48.0);
-                let card_h = 372.0_f32.min(height_dip - 48.0);
-                let cx = width_dip * 0.5;
-                let cy = height_dip * 0.5 + frame.slide_y_px;
+                // Centered Liquid Glass Sanctuary Card anchored on the primary monitor
+                // even when the frosted dim veil spans multiple displays.
+                let (vx, vy, _, _) = taskbar_safe_virtual_rect();
+                let prim_w = px_to_dip(GetSystemMetrics(SM_CXSCREEN).max(1) as f32, dpi);
+                let prim_h = px_to_dip(GetSystemMetrics(SM_CYSCREEN).max(1) as f32, dpi);
+                let prim_left = px_to_dip((-vx) as f32, dpi);
+                let prim_top = px_to_dip((-vy) as f32, dpi);
+
+                let card_w = 460.0_f32.min(prim_w - 48.0);
+                let card_h = 372.0_f32.min(prim_h - 48.0);
+                let cx = prim_left + prim_w * 0.5;
+                let cy = prim_top + prim_h * 0.5 + frame.slide_y_px;
                 let card_rect = D2D_RECT_F {
                     left: cx - card_w * 0.5,
                     top: cy - card_h * 0.5,

@@ -78,6 +78,10 @@ mod imp {
     pub const DASH_REOPEN_ONBOARDING: usize = 16;
     pub const DASH_PANIC_RESET: usize = 17;
     pub const DASH_RESET_DEFAULTS: usize = 18;
+    pub const DASH_TOGGLE_AUTOSTART: usize = 19;
+    pub const DASH_EXPORT_CONFIG: usize = 20;
+    pub const DASH_IMPORT_CONFIG: usize = 21;
+    pub const DASH_CHECK_UPDATES: usize = 22;
 
     const DASH_W_DIP: f32 = 820.0;
     const DASH_H_DIP: f32 = 576.0;
@@ -1700,12 +1704,12 @@ mod imp {
                 );
             }
 
-            // Smart Pause Card
+            // Smart Pause & System Card
             let sp = D2D_RECT_F {
                 left: x,
-                top: card.bottom + 16.0,
+                top: card.bottom + 14.0,
                 right: x + w,
-                bottom: card.bottom + 150.0,
+                bottom: card.bottom + 206.0,
             };
             draw_card(
                 rt,
@@ -1720,27 +1724,28 @@ mod imp {
                 rt,
                 &self.dwrite,
                 &self.fmt_h2,
-                "Smart Pause Detection",
+                "Smart Pause & System",
                 D2D_RECT_F {
                     left: sp.left + 18.0,
-                    top: sp.top + 14.0,
+                    top: sp.top + 12.0,
                     right: sp.right - 18.0,
-                    bottom: sp.top + 36.0,
+                    bottom: sp.top + 34.0,
                 },
                 palette.text_primary,
             );
 
+            let half_w = (w - 46.0) * 0.5;
             let fs_r = D2D_RECT_F {
                 left: sp.left + 18.0,
-                top: sp.top + 48.0,
-                right: sp.left + (w - 46.0) * 0.5,
-                bottom: sp.top + 84.0,
+                top: sp.top + 42.0,
+                right: sp.left + 18.0 + half_w,
+                bottom: sp.top + 76.0,
             };
             let dnd_r = D2D_RECT_F {
                 left: fs_r.right + 10.0,
-                top: sp.top + 48.0,
+                top: sp.top + 42.0,
                 right: sp.right - 18.0,
-                bottom: sp.top + 84.0,
+                bottom: sp.top + 76.0,
             };
             let fsh = self.push_hit(
                 fs_r,
@@ -1787,18 +1792,120 @@ mod imp {
                 light,
             );
 
-            let reset_r = D2D_RECT_F {
+            let auto_r = D2D_RECT_F {
                 left: sp.left + 18.0,
-                top: sp.top + 94.0,
-                right: sp.left + 178.0,
-                bottom: sp.top + 124.0,
+                top: sp.top + 86.0,
+                right: sp.left + 18.0 + half_w,
+                bottom: sp.top + 120.0,
             };
+            let upd_r = D2D_RECT_F {
+                left: auto_r.right + 10.0,
+                top: sp.top + 86.0,
+                right: sp.right - 18.0,
+                bottom: sp.top + 120.0,
+            };
+            let ah = self.push_hit(
+                auto_r,
+                HitKind::Action {
+                    cmd: DASH_TOGGLE_AUTOSTART,
+                    arg: 0,
+                },
+            );
+            let uh = self.push_hit(
+                upd_r,
+                HitKind::Action {
+                    cmd: DASH_CHECK_UPDATES,
+                    arg: 0,
+                },
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_btn,
+                auto_r,
+                if self.model.config.autostart {
+                    "Launch at Startup: ON"
+                } else {
+                    "Launch at Startup: OFF"
+                },
+                palette,
+                self.hovered_hit == Some(ah),
+                self.model.config.autostart,
+                light,
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_btn,
+                upd_r,
+                "Check for Updates",
+                palette,
+                self.hovered_hit == Some(uh),
+                false,
+                light,
+            );
+
+            let third_w = (w - 36.0 - 16.0) / 3.0;
+            let exp_r = D2D_RECT_F {
+                left: sp.left + 18.0,
+                top: sp.top + 132.0,
+                right: sp.left + 18.0 + third_w,
+                bottom: sp.top + 164.0,
+            };
+            let imp_r = D2D_RECT_F {
+                left: exp_r.right + 8.0,
+                top: sp.top + 132.0,
+                right: exp_r.right + 8.0 + third_w,
+                bottom: sp.top + 164.0,
+            };
+            let reset_r = D2D_RECT_F {
+                left: imp_r.right + 8.0,
+                top: sp.top + 132.0,
+                right: sp.right - 18.0,
+                bottom: sp.top + 164.0,
+            };
+            let eh = self.push_hit(
+                exp_r,
+                HitKind::Action {
+                    cmd: DASH_EXPORT_CONFIG,
+                    arg: 0,
+                },
+            );
+            let ih = self.push_hit(
+                imp_r,
+                HitKind::Action {
+                    cmd: DASH_IMPORT_CONFIG,
+                    arg: 0,
+                },
+            );
             let rh = self.push_hit(
                 reset_r,
                 HitKind::Action {
                     cmd: DASH_RESET_DEFAULTS,
                     arg: 0,
                 },
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                exp_r,
+                "Export JSON",
+                palette,
+                self.hovered_hit == Some(eh),
+                false,
+                light,
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                imp_r,
+                "Import JSON",
+                palette,
+                self.hovered_hit == Some(ih),
+                false,
+                light,
             );
             draw_button(
                 rt,
@@ -2384,9 +2491,10 @@ mod imp {
 }
 
 pub use imp::{
-    DashboardModel, DashboardWindow, DASH_CYCLE_GLASS, DASH_DISMISS_ONBOARDING, DASH_PANIC_RESET,
-    DASH_PREVIEW_PILL, DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS, DASH_SET_DIM_PERCENT,
-    DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN,
-    DASH_TAKE_BREAK, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS,
+    DashboardModel, DashboardWindow, DASH_CHECK_UPDATES, DASH_CYCLE_GLASS, DASH_DISMISS_ONBOARDING,
+    DASH_EXPORT_CONFIG, DASH_IMPORT_CONFIG, DASH_PANIC_RESET, DASH_PREVIEW_PILL,
+    DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS, DASH_SET_DIM_PERCENT, DASH_SET_KELVIN,
+    DASH_SET_PROFILE, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN, DASH_TAKE_BREAK,
+    DASH_TOGGLE_AUTOSTART, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS,
     DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH, WM_APP_DASHBOARD_ACTION,
 };

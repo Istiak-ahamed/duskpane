@@ -22,6 +22,7 @@ mod imp {
         WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     };
 
+    use crate::autostart;
     use crate::hotkeys::{PanicHotkey, PANIC_HOTKEY_ID};
     use crate::platform::a11y::query_accessibility_flags;
     use crate::platform::instance::{CONTROLLER_CLASS_NAME, WM_APP_SHOW_DASHBOARD};
@@ -36,13 +37,15 @@ mod imp {
         HUD_ACTION_START_NOW, WM_APP_HUD_ACTION,
     };
     use crate::ui::dashboard::{
-        DashboardModel, DashboardWindow, DASH_CYCLE_GLASS, DASH_DISMISS_ONBOARDING,
-        DASH_PANIC_RESET, DASH_PREVIEW_PILL, DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS,
-        DASH_SET_DIM_PERCENT, DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_STEP_BREAK_SEC,
-        DASH_STEP_HEADS_UP, DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_PAUSE,
+        DashboardModel, DashboardWindow, DASH_CHECK_UPDATES, DASH_CYCLE_GLASS,
+        DASH_DISMISS_ONBOARDING, DASH_EXPORT_CONFIG, DASH_IMPORT_CONFIG, DASH_PANIC_RESET,
+        DASH_PREVIEW_PILL, DASH_REOPEN_ONBOARDING, DASH_RESET_DEFAULTS, DASH_SET_DIM_PERCENT,
+        DASH_SET_KELVIN, DASH_SET_PROFILE, DASH_STEP_BREAK_SEC, DASH_STEP_HEADS_UP,
+        DASH_STEP_WORK_MIN, DASH_TAKE_BREAK, DASH_TOGGLE_AUTOSTART, DASH_TOGGLE_PAUSE,
         DASH_TOGGLE_SMART_DND, DASH_TOGGLE_SMART_FS, DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH,
         WM_APP_DASHBOARD_ACTION,
     };
+    use crate::updater::{check_latest_release, UpdateCheckResult};
 
     const TICK_TIMER_ID: usize = 1;
     const ANIM_TIMER_ID: usize = 2;
@@ -350,9 +353,66 @@ mod imp {
                         self.config.schedule.clone(),
                         self.config.smart_pause.clone(),
                     );
+                    let _ = autostart::set_enabled(false);
                     self.save_config_if_allowed();
                     self.set_toast("Defaults restored");
                 }
+                DASH_TOGGLE_AUTOSTART => {
+                    let next = !self.config.autostart;
+                    match autostart::set_enabled(next) {
+                        Ok(()) => {
+                            self.config.autostart = next;
+                            self.save_config_if_allowed();
+                            self.set_toast(if next {
+                                "Autostart enabled"
+                            } else {
+                                "Autostart disabled"
+                            });
+                        }
+                        Err(_) => self.set_toast("Could not update startup key"),
+                    }
+                }
+                DASH_EXPORT_CONFIG => {
+                    if let Some(dest) = portable_export_path() {
+                        if let Ok(json) = self.config.to_json_pretty() {
+                            if std::fs::write(&dest, json).is_ok() {
+                                self.set_toast("Exported duskpane-config.json to Desktop");
+                            } else {
+                                self.set_toast("Export failed");
+                            }
+                        }
+                    }
+                }
+                DASH_IMPORT_CONFIG => {
+                    if let Some(src) = portable_export_path() {
+                        if let Ok(raw) = std::fs::read_to_string(&src) {
+                            if let Ok(parsed) = DuskpaneConfig::from_json_str(&raw) {
+                                self.config = parsed;
+                                self.scheduler.update_config(
+                                    self.config.schedule.clone(),
+                                    self.config.smart_pause.clone(),
+                                );
+                                self.save_config_if_allowed();
+                                self.set_toast("Imported duskpane-config.json");
+                            } else {
+                                self.set_toast("Invalid JSON config file");
+                            }
+                        } else {
+                            self.set_toast("Place duskpane-config.json on Desktop");
+                        }
+                    }
+                }
+                DASH_CHECK_UPDATES => match check_latest_release() {
+                    UpdateCheckResult::UpToDate { current } => {
+                        self.set_toast(format!("Up to date (v{current})"));
+                    }
+                    UpdateCheckResult::UpdateAvailable { latest, .. } => {
+                        self.set_toast(format!("Update v{latest} available on GitHub"));
+                    }
+                    UpdateCheckResult::Unavailable(msg) => {
+                        self.set_toast(format!("Updates: {msg}"));
+                    }
+                },
                 _ => {}
             }
             self.sync_outputs(1.0 / 60.0);
@@ -371,6 +431,9 @@ mod imp {
             load_config().unwrap_or_default()
         };
         config = config.sanitized();
+        if !options.preview_mode {
+            config.autostart = autostart::is_enabled();
+        }
 
         let hmodule = unsafe { GetModuleHandleW(None) }
             .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
@@ -485,6 +548,14 @@ mod imp {
     fn config_file_path() -> Option<PathBuf> {
         std::env::var_os("APPDATA")
             .map(|dir| PathBuf::from(dir).join("Duskpane").join("config.json"))
+    }
+
+    fn portable_export_path() -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE").map(|dir| {
+            PathBuf::from(dir)
+                .join("Desktop")
+                .join("duskpane-config.json")
+        })
     }
 
     fn load_config() -> Option<DuskpaneConfig> {
