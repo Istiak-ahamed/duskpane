@@ -318,6 +318,30 @@ impl BreakScheduler {
         }
     }
 
+    /// Toggles pause/resume deterministically regardless of whether the current pause
+    /// came from manual action, Safe Mode, or automatic Smart Pause.
+    pub fn toggle_pause_resume(&mut self) -> SchedulerEvent {
+        match self.phase {
+            BreakPhase::Paused { .. } => {
+                self.manual_paused = false;
+                self.safe_mode = false;
+                self.manual_break_active = false;
+                self.phase = self.working_phase();
+                SchedulerEvent::Resumed
+            }
+            _ => {
+                self.manual_paused = true;
+                self.manual_break_active = false;
+                self.phase = BreakPhase::Paused {
+                    reason: PauseReason::Manual,
+                };
+                SchedulerEvent::Paused {
+                    reason: PauseReason::Manual,
+                }
+            }
+        }
+    }
+
     /// Emergency kill-switch: immediately clears overlays and enters Safe Mode pause.
     pub fn panic_reset(&mut self) -> SchedulerEvent {
         self.safe_mode = true;
@@ -514,6 +538,40 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn toggle_pause_resume_handles_safe_and_smart_pause() {
+        let mut s = test_scheduler();
+        // Working -> Manual pause -> Resume
+        assert_eq!(
+            s.toggle_pause_resume(),
+            SchedulerEvent::Paused {
+                reason: PauseReason::Manual
+            }
+        );
+        assert_eq!(s.toggle_pause_resume(), SchedulerEvent::Resumed);
+        assert!(matches!(s.phase(), BreakPhase::Working { .. }));
+
+        // Smart pause (manual_paused == false) -> Resume
+        let fs = ActivitySnapshot {
+            fullscreen_or_presentation: true,
+            ..ActivitySnapshot::default()
+        };
+        let _ = s.tick(1, fs);
+        assert_eq!(
+            s.phase(),
+            BreakPhase::Paused {
+                reason: PauseReason::SmartFullscreen
+            }
+        );
+        assert_eq!(s.toggle_pause_resume(), SchedulerEvent::Resumed);
+        assert!(matches!(s.phase(), BreakPhase::Working { .. }));
+
+        // Safe Mode -> Resume
+        s.panic_reset();
+        assert_eq!(s.toggle_pause_resume(), SchedulerEvent::Resumed);
+        assert!(matches!(s.phase(), BreakPhase::Working { .. }));
     }
 
     #[test]

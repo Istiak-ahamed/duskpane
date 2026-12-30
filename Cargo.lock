@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "duskpane"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "duskpane-compose",
  "duskpane-core",
@@ -33,11 +33,11 @@ dependencies = [
 
 [[package]]
 name = "duskpane-compose"
-version = "0.8.6"
+version = "0.8.7"
 
 [[package]]
 name = "duskpane-core"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "duskpane-motion"
-version = "0.8.6"
+version = "0.8.7"
 
 [[package]]
 name = "equivalent"

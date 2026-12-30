@@ -47,7 +47,7 @@ mod imp {
         MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect,
         GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LoadCursorW,
@@ -55,9 +55,9 @@ mod imp {
         SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DBLCLKS, GWLP_USERDATA, HICON, HTCAPTION,
         ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, SM_CXICON, SM_CXSCREEN, SM_CXSMICON,
         SM_CYSCREEN, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE,
-        WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SIZE,
+        WNDCLASSEXW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
@@ -118,6 +118,9 @@ mod imp {
         WindowMinimize,
         WindowMaximize,
         WindowClose,
+        WelcomeNext,
+        WelcomeBack,
+        WelcomeDismiss,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -157,6 +160,8 @@ mod imp {
         grain_light: bool,
         maximized: bool,
         normal_rect: Option<RECT>,
+        show_welcome_modal: bool,
+        welcome_step: u8,
         dpi: f32,
         tab: DashTab,
         model: DashboardModel,
@@ -321,6 +326,8 @@ mod imp {
                 grain_light: false,
                 maximized: false,
                 normal_rect: None,
+                show_welcome_modal: false,
+                welcome_step: 0,
                 dpi,
                 tab: DashTab::Overview,
                 model: initial,
@@ -370,6 +377,15 @@ mod imp {
                 let _ = ShowWindow(self.hwnd, SW_RESTORE);
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(self.hwnd);
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+
+        /// Opens the centered 3-step Welcome Guide modal immediately.
+        pub fn open_welcome_guide(&self) {
+            unsafe {
+                (*self.inner).show_welcome_modal = true;
+                (*self.inner).welcome_step = 0;
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
         }
@@ -718,6 +734,12 @@ mod imp {
                     tr,
                     palette.text_primary,
                 );
+            }
+
+            // Centered Welcome Guide Modal (replaces hidden inline banner trigger)
+            if self.show_welcome_modal {
+                self.hits.clear();
+                self.draw_welcome_modal(&rt, w, h, palette, light);
             }
 
             if rt.EndDraw(None, None).is_err() {
@@ -1473,25 +1495,32 @@ mod imp {
                 palette.text_muted,
             );
 
-            // Hero action buttons
+            // Hero action buttons (generous width for "Resume Protection")
             let b_y = hero.top + 116.0;
             let b_h = 36.0;
+            let in_safe_mode = matches!(
+                self.model.phase,
+                BreakPhase::Paused {
+                    reason: PauseReason::SafeMode
+                }
+            );
             let b1 = D2D_RECT_F {
                 left: info_x,
                 top: b_y,
-                right: info_x + 146.0,
+                right: info_x + 138.0,
                 bottom: b_y + b_h,
             };
             let b2 = D2D_RECT_F {
                 left: b1.right + 10.0,
                 top: b_y,
-                right: b1.right + 126.0,
+                right: b1.right + 118.0,
                 bottom: b_y + b_h,
             };
+            let b3_w = if in_safe_mode { 154.0 } else { 104.0 };
             let b3 = D2D_RECT_F {
                 left: b2.right + 10.0,
                 top: b_y,
-                right: (b2.right + 106.0).min(hero.right - 16.0),
+                right: (b2.right + 10.0 + b3_w).min(hero.right - 14.0),
                 bottom: b_y + b_h,
             };
             let h1 = self.push_hit(
@@ -1538,12 +1567,6 @@ mod imp {
                 self.hovered_hit == Some(h2),
                 false,
                 light,
-            );
-            let in_safe_mode = matches!(
-                self.model.phase,
-                BreakPhase::Paused {
-                    reason: PauseReason::SafeMode
-                }
             );
             draw_button(
                 rt,
@@ -2736,6 +2759,190 @@ mod imp {
             );
         }
 
+        unsafe fn draw_welcome_modal(
+            &mut self,
+            rt: &ID2D1HwndRenderTarget,
+            w: f32,
+            h: f32,
+            palette: ThemePalette,
+            light: bool,
+        ) {
+            // Soft dimmed scrim over Dashboard
+            let scrim = if light {
+                Rgba::rgb(20, 22, 28).with_alpha_f32(0.32)
+            } else {
+                Rgba::rgb(0, 0, 0).with_alpha_f32(0.58)
+            };
+            if let Ok(sb) = rt.CreateSolidColorBrush(&to_d2d_color(scrim, 1.0), None) {
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: w,
+                        bottom: h,
+                    },
+                    &sb,
+                );
+            }
+
+            let mw = 520.0_f32.min(w - 48.0);
+            let mh = 296.0_f32;
+            let card = D2D_RECT_F {
+                left: (w - mw) * 0.5,
+                top: (h - mh) * 0.5,
+                right: (w + mw) * 0.5,
+                bottom: (h + mh) * 0.5,
+            };
+            let fill = if light {
+                Rgba::rgb(252, 252, 255).with_alpha_f32(0.95)
+            } else {
+                Rgba::rgb(22, 23, 30).with_alpha_f32(0.94)
+            };
+            draw_card(
+                rt,
+                card,
+                22.0,
+                fill,
+                palette.accent_amber.with_alpha_f32(0.45),
+                palette.stroke_specular,
+                light,
+            );
+
+            let (kicker, title, body) = match self.welcome_step {
+                0 => (
+                    "STEP 1 OF 3  ·  SMALL-ROOM FRIENDLY",
+                    "Eyes-Closed Rest, Not 20-Foot Walls",
+                    "Every 20 minutes, Duskpane shows a gentle heads-up pill before dimming softly into a 25-second eyes-closed breathing break. No staring out a distant window required.",
+                ),
+                1 => (
+                    "STEP 2 OF 3  ·  HDR-SAFE OPTICAL CARE",
+                    "Warmth, Dimming & Anti-PWM Floor",
+                    "Duskpane never hijacks Windows gamma LUTs, keeping HDR intact and auto-hide taskbars responsive. On DDC/CI monitors, hardware backlight stays at or above 35% to avoid flicker.",
+                ),
+                _ => (
+                    "STEP 3 OF 3  ·  PRIVATE & ALWAYS REVERSIBLE",
+                    "Instant Safe Escape & Zero Telemetry",
+                    "Press Ctrl + Alt + Shift + Esc anytime to clear every overlay immediately. Your config and SQLite Screen Score live strictly on your PC with zero tracking or cloud accounts.",
+                ),
+            };
+
+            draw_text(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                kicker,
+                D2D_RECT_F {
+                    left: card.left + 28.0,
+                    top: card.top + 26.0,
+                    right: card.right - 28.0,
+                    bottom: card.top + 48.0,
+                },
+                palette.accent_amber,
+            );
+            draw_text(
+                rt,
+                &self.dwrite,
+                &self.fmt_h1,
+                title,
+                D2D_RECT_F {
+                    left: card.left + 28.0,
+                    top: card.top + 54.0,
+                    right: card.right - 28.0,
+                    bottom: card.top + 92.0,
+                },
+                palette.text_primary,
+            );
+            draw_text(
+                rt,
+                &self.dwrite,
+                &self.fmt_body,
+                body,
+                D2D_RECT_F {
+                    left: card.left + 28.0,
+                    top: card.top + 102.0,
+                    right: card.right - 28.0,
+                    bottom: card.top + 206.0,
+                },
+                palette.text_secondary,
+            );
+
+            // Step dots
+            for i in 0..3u8 {
+                let cx = card.left + 34.0 + f32::from(i) * 18.0;
+                let cy = card.bottom - 44.0;
+                let dot_color = if i == self.welcome_step {
+                    palette.accent_amber
+                } else {
+                    palette.stroke_outer
+                };
+                if let Ok(db) = rt.CreateSolidColorBrush(&to_d2d_color(dot_color, 0.9), None) {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: if i == self.welcome_step { 5.0 } else { 3.5 },
+                            radiusY: if i == self.welcome_step { 5.0 } else { 3.5 },
+                        },
+                        &db,
+                    );
+                }
+            }
+
+            let btn_y = card.bottom - 62.0;
+            let btn_h = 36.0;
+            let next_r = D2D_RECT_F {
+                left: card.right - 146.0,
+                top: btn_y,
+                right: card.right - 26.0,
+                bottom: btn_y + btn_h,
+            };
+            let skip_r = D2D_RECT_F {
+                left: next_r.left - 102.0,
+                top: btn_y,
+                right: next_r.left - 10.0,
+                bottom: btn_y + btn_h,
+            };
+            let next_label = if self.welcome_step >= 2 {
+                "Get Started"
+            } else {
+                "Next"
+            };
+            let nh = self.push_hit(next_r, HitKind::WelcomeNext);
+            let sh = self.push_hit(
+                skip_r,
+                if self.welcome_step == 0 {
+                    HitKind::WelcomeDismiss
+                } else {
+                    HitKind::WelcomeBack
+                },
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_btn,
+                skip_r,
+                if self.welcome_step == 0 {
+                    "Skip"
+                } else {
+                    "Back"
+                },
+                palette,
+                self.hovered_hit == Some(sh),
+                false,
+                light,
+            );
+            draw_button(
+                rt,
+                &self.dwrite,
+                &self.fmt_btn,
+                next_r,
+                next_label,
+                palette,
+                self.hovered_hit == Some(nh),
+                true,
+                light,
+            );
+        }
+
         fn push_hit(&mut self, rect: D2D_RECT_F, kind: HitKind) -> usize {
             let idx = self.hits.len();
             self.hits.push(HitTarget { rect, kind });
@@ -3270,6 +3477,19 @@ mod imp {
                     }
                     return LRESULT(0);
                 }
+                WM_KEYDOWN => {
+                    if wparam.0 == usize::from(VK_ESCAPE.0) && inner.show_welcome_modal {
+                        inner.show_welcome_modal = false;
+                        let _ = PostMessageW(
+                            Some(inner.owner_hwnd),
+                            WM_APP_DASHBOARD_ACTION,
+                            WPARAM(DASH_DISMISS_ONBOARDING),
+                            LPARAM(0),
+                        );
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        return LRESULT(0);
+                    }
+                }
                 WM_LBUTTONDBLCLK => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as f32, inner.dpi);
                     let y = px_to_dip(((lparam.0 >> 16) & 0xFFFF) as i16 as f32, inner.dpi);
@@ -3305,6 +3525,34 @@ mod imp {
                                 inner.rt = None;
                                 inner.grain_brush = None;
                                 let _ = ShowWindow(hwnd, SW_HIDE);
+                            }
+                            HitKind::WelcomeNext => {
+                                if inner.welcome_step >= 2 {
+                                    inner.show_welcome_modal = false;
+                                    let _ = PostMessageW(
+                                        Some(inner.owner_hwnd),
+                                        WM_APP_DASHBOARD_ACTION,
+                                        WPARAM(DASH_DISMISS_ONBOARDING),
+                                        LPARAM(0),
+                                    );
+                                } else {
+                                    inner.welcome_step += 1;
+                                }
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                            HitKind::WelcomeBack => {
+                                inner.welcome_step = inner.welcome_step.saturating_sub(1);
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                            HitKind::WelcomeDismiss => {
+                                inner.show_welcome_modal = false;
+                                let _ = PostMessageW(
+                                    Some(inner.owner_hwnd),
+                                    WM_APP_DASHBOARD_ACTION,
+                                    WPARAM(DASH_DISMISS_ONBOARDING),
+                                    LPARAM(0),
+                                );
+                                let _ = InvalidateRect(Some(hwnd), None, false);
                             }
                             HitKind::Action { cmd, arg } => {
                                 let _ = PostMessageW(
