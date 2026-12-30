@@ -46,11 +46,11 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-        GetSystemMetrics, GetWindowLongPtrW, PostMessageW, RegisterClassExW, SetForegroundWindow,
-        SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-        SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
-        WS_OVERLAPPED, WS_SYSMENU,
+        GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
+        SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_ARROW,
+        IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WM_APP,
+        WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+        WM_SETCURSOR, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
@@ -442,13 +442,18 @@ mod imp {
 
             rt.BeginDraw();
 
-            // Rich atmospheric Obsidian / Apple Light backdrop canvas
+            // Rich atmospheric Obsidian / Apple Light backdrop canvas responding to Glass preset
             let bg_alpha = if self.model.a11y.reduce_transparency {
                 1.0
-            } else if light {
-                0.86
             } else {
-                0.88
+                match (light, self.glass_material()) {
+                    (false, GlassMaterial::Clear) => 0.72,
+                    (false, GlassMaterial::Default) => 0.82,
+                    (false, GlassMaterial::Tinted) => 0.92,
+                    (true, GlassMaterial::Clear) => 0.74,
+                    (true, GlassMaterial::Default) => 0.84,
+                    (true, GlassMaterial::Tinted) => 0.93,
+                }
             };
             rt.Clear(Some(&to_d2d_color(palette.canvas, bg_alpha)));
 
@@ -711,26 +716,29 @@ mod imp {
                 let hovered = self.hovered_hit == Some(hit_idx);
                 if active || hovered {
                     let bg = if active {
-                        palette
-                            .stroke_specular
-                            .with_alpha_f32(if light { 0.85 } else { 0.16 })
+                        if light {
+                            Rgba::rgb(255, 255, 255).with_alpha_f32(0.88)
+                        } else {
+                            Rgba::rgb(255, 255, 255).with_alpha_f32(0.13)
+                        }
+                    } else if light {
+                        Rgba::rgb(255, 255, 255).with_alpha_f32(0.55)
                     } else {
-                        palette.stroke_outer.with_alpha_f32(0.8)
+                        Rgba::rgb(255, 255, 255).with_alpha_f32(0.065)
                     };
                     let stroke = if active {
-                        palette.stroke_specular
+                        if light {
+                            Rgba::rgb(15, 15, 18).with_alpha_f32(0.16)
+                        } else {
+                            Rgba::rgb(255, 255, 255).with_alpha_f32(0.22)
+                        }
+                    } else if light {
+                        Rgba::rgb(15, 15, 18).with_alpha_f32(0.10)
                     } else {
-                        palette.stroke_outer
+                        Rgba::rgb(255, 255, 255).with_alpha_f32(0.12)
                     };
-                    draw_card(
-                        rt,
-                        r,
-                        RADIUS_BUTTON,
-                        bg,
-                        stroke,
-                        palette.stroke_specular,
-                        light,
-                    );
+                    let pill_r = ((r.bottom - r.top) * 0.5).max(RADIUS_BUTTON);
+                    draw_card(rt, r, pill_r, bg, stroke, palette.stroke_specular, light);
                 }
                 draw_text(
                     rt,
@@ -2388,34 +2396,33 @@ mod imp {
         light: bool,
     ) {
         let fill = if accent {
-            palette
-                .accent_amber
-                .with_alpha_f32(if hovered { 0.34 } else { 0.22 })
-        } else if hovered {
-            palette
-                .stroke_specular
-                .with_alpha_f32(if light { 0.92 } else { 0.22 })
+            palette.accent_amber.with_alpha_f32(match (light, hovered) {
+                (false, true) => 0.34,
+                (false, false) => 0.22,
+                (true, true) => 0.30,
+                (true, false) => 0.19,
+            })
+        } else if light {
+            Rgba::rgb(255, 255, 255).with_alpha_f32(if hovered { 0.94 } else { 0.72 })
         } else {
-            palette
-                .stroke_outer
-                .with_alpha_f32(if light { 0.55 } else { 0.95 })
+            Rgba::rgb(255, 255, 255).with_alpha_f32(if hovered { 0.14 } else { 0.065 })
         };
         let border = if accent {
-            palette.accent_amber.with_alpha_f32(0.85)
-        } else if hovered {
-            palette.stroke_specular
+            palette
+                .accent_amber
+                .with_alpha_f32(if hovered { 0.92 } else { 0.72 })
+        } else if light {
+            Rgba::rgb(15, 15, 18).with_alpha_f32(if hovered { 0.24 } else { 0.14 })
         } else {
-            palette.stroke_outer
+            Rgba::rgb(255, 255, 255).with_alpha_f32(if hovered { 0.32 } else { 0.14 })
         };
-        draw_card(
-            rt,
-            rect,
-            RADIUS_BUTTON,
-            fill,
-            border,
-            palette.stroke_specular,
-            light,
-        );
+        let specular = if light {
+            Rgba::rgb(255, 255, 255).with_alpha_f32(0.95)
+        } else {
+            Rgba::rgb(255, 255, 255).with_alpha_f32(if hovered { 0.38 } else { 0.24 })
+        };
+        let pill_r = ((rect.bottom - rect.top) * 0.5).max(RADIUS_BUTTON);
+        draw_card(rt, rect, pill_r, fill, border, specular, light);
         draw_text(rt, dwrite, fmt, label, rect, palette.text_primary);
     }
 
@@ -2617,6 +2624,21 @@ mod imp {
                     inner.render();
                     let _ = EndPaint(hwnd, &ps);
                     return LRESULT(0);
+                }
+                WM_SETCURSOR => {
+                    let hit_code = (lparam.0 & 0xFFFF) as u32;
+                    if hit_code == 1 {
+                        let cursor_id =
+                            if inner.hovered_hit.is_some() || inner.dragging_slider.is_some() {
+                                IDC_HAND
+                            } else {
+                                IDC_ARROW
+                            };
+                        if let Ok(cursor) = LoadCursorW(None, cursor_id) {
+                            let _ = SetCursor(Some(cursor));
+                            return LRESULT(1);
+                        }
+                    }
                 }
                 WM_MOUSEMOVE => {
                     let x = px_to_dip((lparam.0 & 0xFFFF) as i16 as f32, inner.dpi);
