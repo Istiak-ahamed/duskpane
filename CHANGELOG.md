@@ -2,6 +2,27 @@
 
 All notable changes to Duskpane are documented here following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.8.8] - 2026-12-30
+### Added
+- Subtle right-edge ambient hover-peek status overlay (`apps/duskpane/src/ui/edge_peek.rs`) showing a thin color-coded vertical line that expands on hover into a frosted countdown card with Break / Pause / Open actions and auto-hides during fullscreen apps.
+
+## [0.8.7] - 2026-12-30
+### Fixed
+- Dedicated centered 3-step **Welcome Guide** modal overlay triggered immediately by **Show First-Run Guide** (`Esc`, `Back`, `Next`, `Skip`, `Get Started`).
+- Deterministic `BreakScheduler::toggle_pause_resume()` so the Dashboard Pause/Resume button works across manual pause, Safe Mode, and Smart Pause states, plus widened **Resume Protection** button and toast confirmation.
+
+## [0.8.6] - 2026-12-30
+### Added
+- Procedural textured backdrop (layered dusk/dawn mesh orbs, subtle diagonal glass ribbons, and deterministic tactile monochrome grain bitmap) with genuinely distinct `Clear` / `Default` / `Tinted` frosted glass surfaces.
+- Custom title bar Maximize/Restore circular glass pill (`□` / restore glyph) and double-click title bar toggle respecting monitor work area.
+
+## [0.8.5] - 2026-12-30
+### Fixed
+- Centered compact pill button labels (`fmt_btn_sm`) with horizontal inset padding across **Warmth & Dim** and **Schedule & Rules**.
+- Unified Light Daytime sidebar status pill styling with active navigation pills.
+- Embedded multi-size `duskpane.ico` via `hIcon`/`hIconSm` and `WM_SETICON` so the app icon renders cleanly in Alt+Tab, Taskbar, and Task Manager.
+- Upgraded Dashboard typography scale for crisp readability.
+
 ## [0.8.4] - 2026-12-30
 ### Added
 - Adaptive Dark/Light GitHub hero banners (`assets/banners/hero-dark.png`, `hero-light.png`), OG social preview (`og-1280x640.png`), and animated showcase demo (`assets/demo/hero-demo.webp`, `hero-demo.mp4`).
