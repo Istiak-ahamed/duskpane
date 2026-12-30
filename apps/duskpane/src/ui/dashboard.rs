@@ -1243,15 +1243,27 @@ mod imp {
                 false,
                 light,
             );
+            let in_safe_mode = matches!(
+                self.model.phase,
+                BreakPhase::Paused {
+                    reason: PauseReason::SafeMode
+                }
+            );
             draw_button(
                 rt,
                 &self.dwrite,
                 &self.fmt_btn,
                 b3,
-                if paused { "Resume" } else { "Pause" },
+                if in_safe_mode {
+                    "Resume Protection"
+                } else if paused {
+                    "Resume"
+                } else {
+                    "Pause"
+                },
                 palette,
                 self.hovered_hit == Some(h3),
-                false,
+                in_safe_mode,
                 light,
             );
 
@@ -1603,15 +1615,20 @@ mod imp {
 
             // Slider 1: Dimming Intensity (0% - 78%)
             let dim_pct = (self.model.config.dimming.dim_opacity * 100.0).round() as i32;
+            let dim_title = if self.model.config.dimming.enabled {
+                "Dimming Intensity"
+            } else {
+                "Dimming Intensity  (enable Night Warmth to preview)"
+            };
             draw_text(
                 rt,
                 &self.dwrite,
                 &self.fmt_h2,
-                "Dimming Intensity",
+                dim_title,
                 D2D_RECT_F {
                     left: card.left + 18.0,
                     top: card.top + 74.0,
-                    right: card.right - 120.0,
+                    right: card.right - 150.0,
                     bottom: card.top + 98.0,
                 },
                 palette.text_primary,
@@ -1753,8 +1770,10 @@ mod imp {
                 self.model.config.dimming.dim_opacity,
                 self.model.config.dimming.anti_pwm_floor_percent,
             );
+            let local_hh = (self.model.local_minutes % 1440) / 60;
+            let local_mm = self.model.local_minutes % 60;
             let split_hdr = format!(
-                "24h Circadian Curve & Anti-PWM Floor  ·  HW {}% / SW {}%  ({} DDC/CI)",
+                "24h Circadian Curve ({local_hh:02}:{local_mm:02})  ·  HW {}% / SW {}%  ({} DDC/CI)",
                 split.hardware_backlight_percent,
                 (split.software_dim_opacity * 100.0).round() as i32,
                 self.model.ddc_monitors
@@ -1773,12 +1792,12 @@ mod imp {
                 palette.text_primary,
             );
 
-            // Live 24-hour circadian curve chart
+            // Live 24-hour circadian curve chart with 00:00..24:00 time-axis ticks
             let chart = D2D_RECT_F {
                 left: info.left + 18.0,
-                top: info.top + 36.0,
+                top: info.top + 34.0,
                 right: info.right - 18.0,
-                bottom: info.top + 114.0,
+                bottom: info.top + 96.0,
             };
             if let Ok(grid_b) =
                 rt.CreateSolidColorBrush(&to_d2d_color(palette.stroke_outer, 0.9), None)
@@ -1837,6 +1856,38 @@ mod imp {
                         radiusY: 4.0,
                     },
                     &curve_b,
+                );
+            }
+
+            // Time-axis labels (00:00, 06:00, 12:00, 18:00, 24:00)
+            let axis_marks = [
+                (0.0f32, "00:00"),
+                (0.25, "06:00"),
+                (0.50, "12:00"),
+                (0.75, "18:00"),
+                (1.00, "24:00"),
+            ];
+            let axis_cw = (chart.right - chart.left).max(1.0);
+            for (frac, label) in axis_marks {
+                let lx = if frac >= 0.99 {
+                    chart.right - 34.0
+                } else if frac <= 0.01 {
+                    chart.left
+                } else {
+                    chart.left + frac * axis_cw - 16.0
+                };
+                draw_text(
+                    rt,
+                    &self.dwrite,
+                    &self.fmt_small,
+                    label,
+                    D2D_RECT_F {
+                        left: lx,
+                        top: chart.bottom + 2.0,
+                        right: lx + 42.0,
+                        bottom: chart.bottom + 18.0,
+                    },
+                    palette.text_muted,
                 );
             }
 
