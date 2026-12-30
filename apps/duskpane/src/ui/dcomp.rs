@@ -34,8 +34,8 @@ mod imp {
     };
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
-        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -277,6 +277,16 @@ mod imp {
                 DWMWA_SYSTEMBACKDROP_TYPE,
                 std::ptr::from_ref(&backdrop).cast(),
                 u32::try_from(std::mem::size_of_val(&backdrop)).unwrap_or(4),
+            );
+            let border_color: u32 = match theme {
+                ThemeMode::DarkObsidian => 0x0032_2C2A, // subtle neutral obsidian rim (COLORREF 0x00BBGGRR)
+                ThemeMode::LightDaytime => 0x00DF_D8D4, // subtle frosted light rim
+            };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                std::ptr::from_ref(&border_color).cast(),
+                u32::try_from(std::mem::size_of::<u32>()).unwrap_or(4),
             );
             let _ = DwmSetWindowAttribute(
                 hwnd,
