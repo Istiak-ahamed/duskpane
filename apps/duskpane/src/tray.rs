@@ -24,9 +24,11 @@ mod imp {
 
     pub const CMD_TAKE_BREAK: usize = 1001;
     pub const CMD_TOGGLE_WARMTH: usize = 1002;
-    pub const CMD_TOGGLE_PAUSE: usize = 1003;
-    pub const CMD_PANIC_RESET: usize = 1004;
-    pub const CMD_EXIT: usize = 1005;
+    pub const CMD_TOGGLE_THEME: usize = 1003;
+    pub const CMD_CYCLE_GLASS: usize = 1004;
+    pub const CMD_TOGGLE_PAUSE: usize = 1005;
+    pub const CMD_PANIC_RESET: usize = 1006;
+    pub const CMD_EXIT: usize = 1007;
 
     const TRAY_UID: u32 = 1;
 
@@ -66,7 +68,13 @@ mod imp {
         }
 
         /// Displays the right-click tray menu at the current cursor position.
-        pub fn show_context_menu(&self, is_paused: bool, warmth_enabled: bool) {
+        pub fn show_context_menu(
+            &self,
+            is_paused: bool,
+            warmth_enabled: bool,
+            is_light_theme: bool,
+            glass_label: &str,
+        ) {
             unsafe {
                 let Ok(menu) = CreatePopupMenu() else {
                     return;
@@ -84,6 +92,23 @@ mod imp {
                     w!("Enable Night Warmth")
                 };
                 let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_WARMTH, warmth_label);
+
+                let theme_label: PCWSTR = if is_light_theme {
+                    w!("Switch to Dark Obsidian Glass")
+                } else {
+                    w!("Switch to Light Daytime Glass")
+                };
+                let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_THEME, theme_label);
+
+                let glass_wide: Vec<u16> = format!("Glass Material: {glass_label}\0")
+                    .encode_utf16()
+                    .collect();
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    CMD_CYCLE_GLASS,
+                    PCWSTR(glass_wide.as_ptr()),
+                );
 
                 let pause_label: PCWSTR = if is_paused {
                     w!("Resume Duskpane")
@@ -252,6 +277,6 @@ mod imp {
 }
 
 pub use imp::{
-    TrayController, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE, CMD_TOGGLE_WARMTH,
-    WM_APP_TRAY,
+    TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE,
+    CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
 };

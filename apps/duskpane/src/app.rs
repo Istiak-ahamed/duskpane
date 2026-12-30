@@ -3,9 +3,12 @@
 #[allow(unsafe_code)]
 mod imp {
     use std::path::PathBuf;
+    use std::time::Instant;
 
-    use duskpane_compose::TrayIconState;
-    use duskpane_core::{BreakPhase, BreakScheduler, DuskpaneConfig, PauseReason};
+    use duskpane_compose::{AccessibilityFlags, GlassMaterial, ThemeMode, TrayIconState};
+    use duskpane_core::{
+        BreakPhase, BreakScheduler, DuskpaneConfig, GlassPreset, PauseReason, ThemePreset,
+    };
     use duskpane_motion::{SpringConfig, SpringState};
     use windows::core::w;
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -14,19 +17,26 @@ mod imp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer,
         SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+        WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
     };
 
     use crate::hotkeys::{PanicHotkey, PANIC_HOTKEY_ID};
+    use crate::platform::a11y::query_accessibility_flags;
     use crate::platform::overlay::DimOverlay;
     use crate::platform::pause::sample_activity;
     use crate::tray::{
-        TrayController, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK, CMD_TOGGLE_PAUSE,
-        CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+        TrayController, CMD_CYCLE_GLASS, CMD_EXIT, CMD_PANIC_RESET, CMD_TAKE_BREAK,
+        CMD_TOGGLE_PAUSE, CMD_TOGGLE_THEME, CMD_TOGGLE_WARMTH, WM_APP_TRAY,
+    };
+    use crate::ui::break_hud::{
+        BreakHudController, HudRenderParams, HUD_ACTION_SKIP, HUD_ACTION_SNOOZE,
+        HUD_ACTION_START_NOW, WM_APP_HUD_ACTION,
     };
 
     const APP_CLASS: windows::core::PCWSTR = w!("DuskpaneControllerWindow");
     const TICK_TIMER_ID: usize = 1;
+    const ANIM_TIMER_ID: usize = 2;
+    const ANIM_INTERVAL_MS: u32 = 16;
     const PREVIEW_DURATION_SECS: u64 = 60;
 
     /// Runtime options parsed from CLI flags.
@@ -37,18 +47,58 @@ mod imp {
     }
 
     struct AppState {
+        hwnd: HWND,
         config: DuskpaneConfig,
+        a11y: AccessibilityFlags,
         scheduler: BreakScheduler,
         overlay: DimOverlay,
+        hud: Option<BreakHudController>,
         warmth_spring: SpringState,
         tray: TrayController,
         _hotkey: Option<PanicHotkey>,
         preview_mode: bool,
         preview_elapsed_secs: u64,
+        anim_timer_active: bool,
+        last_anim_instant: Instant,
     }
 
     impl AppState {
-        fn sync_outputs(&mut self) {
+        fn current_theme_mode(&self) -> ThemeMode {
+            match self.config.theme {
+                ThemePreset::DarkObsidian => ThemeMode::DarkObsidian,
+                ThemePreset::LightDaytime => ThemeMode::LightDaytime,
+            }
+        }
+
+        fn current_glass_material(&self) -> GlassMaterial {
+            match self.config.glass {
+                GlassPreset::Clear => GlassMaterial::Clear,
+                GlassPreset::Default => GlassMaterial::Default,
+                GlassPreset::Tinted => GlassMaterial::Tinted,
+            }
+        }
+
+        fn glass_label(&self) -> &'static str {
+            match self.config.glass {
+                GlassPreset::Clear => "Clear",
+                GlassPreset::Default => "Default",
+                GlassPreset::Tinted => "Tinted",
+            }
+        }
+
+        fn hud_params(&self) -> HudRenderParams {
+            HudRenderParams {
+                phase: self.scheduler.phase(),
+                total_break_secs: self.config.schedule.break_duration_secs,
+                snooze_mins: self.config.schedule.snooze_duration_secs / 60,
+                can_snooze: self.scheduler.can_snooze(),
+                theme: self.current_theme_mode(),
+                material: self.current_glass_material(),
+                a11y: self.a11y,
+            }
+        }
+
+        fn sync_outputs(&mut self, dt_secs: f32) {
             let phase = self.scheduler.phase();
             let in_safe_mode = matches!(
                 phase,
@@ -60,6 +110,9 @@ mod imp {
             if in_safe_mode {
                 self.warmth_spring.snap_to(0.0);
                 self.overlay.hide();
+                if let Some(hud) = self.hud.as_mut() {
+                    hud.hide_all();
+                }
             } else {
                 let target = if self.config.dimming.enabled {
                     self.config.dimming.dim_opacity
@@ -67,14 +120,23 @@ mod imp {
                     0.0
                 };
                 self.warmth_spring.set_target(target);
-                let current_opacity = self
-                    .warmth_spring
-                    .step(SpringConfig::warmth_glide(), 1.0 / 60.0);
+                let current_opacity = if self.a11y.reduced_motion {
+                    self.warmth_spring.snap_to(target);
+                    target
+                } else {
+                    self.warmth_spring
+                        .step(SpringConfig::warmth_glide(), dt_secs)
+                };
                 self.overlay.apply(
                     self.config.dimming.enabled || current_opacity > 0.005,
                     self.config.dimming.warmth_kelvin,
                     current_opacity.max(0.0),
                 );
+
+                let params = self.hud_params();
+                if let Some(hud) = self.hud.as_mut() {
+                    hud.update_and_render(dt_secs, params);
+                }
             }
 
             let tray_state = match phase {
@@ -89,6 +151,29 @@ mod imp {
                 _ => TrayIconState::Active,
             };
             self.tray.set_state(tray_state);
+            self.sync_animation_timer();
+        }
+
+        fn sync_animation_timer(&mut self) {
+            let warmth_moving = !self.warmth_spring.is_settled(0.002);
+            let hud_active = self
+                .hud
+                .as_ref()
+                .is_some_and(BreakHudController::needs_animation);
+            let need_anim = warmth_moving || hud_active;
+
+            if need_anim && !self.anim_timer_active {
+                self.last_anim_instant = Instant::now();
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), ANIM_TIMER_ID, ANIM_INTERVAL_MS, None);
+                }
+                self.anim_timer_active = true;
+            } else if !need_anim && self.anim_timer_active {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), ANIM_TIMER_ID);
+                }
+                self.anim_timer_active = false;
+            }
         }
 
         fn save_config_if_allowed(&self) {
@@ -109,7 +194,13 @@ mod imp {
     /// Runs the native Win32 message loop until the user exits (or 60s expires in `--try`).
     pub fn run(options: RunOptions) -> Result<(), String> {
         let mut config = if options.preview_mode {
-            DuskpaneConfig::default()
+            let mut preview = DuskpaneConfig::default();
+            // In sandboxed `--try` preview, trigger heads-up within seconds so users can
+            // experience both the floating pill and the calm Liquid Glass break overlay.
+            preview.schedule.work_interval_secs = 60;
+            preview.schedule.heads_up_secs = 8;
+            preview.schedule.break_duration_secs = 15;
+            preview
         } else {
             load_config().unwrap_or_default()
         };
@@ -152,9 +243,13 @@ mod imp {
             BreakScheduler::new(config.schedule.clone(), config.smart_pause.clone());
         if options.safe_mode {
             scheduler.panic_reset();
+        } else if options.preview_mode {
+            // Fast-forward to 2 seconds before the pre-break heads-up pill enters.
+            let _ = scheduler.tick(50, duskpane_core::ActivitySnapshot::default());
         }
 
         let overlay = DimOverlay::new()?;
+        let hud = BreakHudController::new(hwnd).ok();
         let initial_tray = if options.safe_mode {
             TrayIconState::SafeMode
         } else if config.dimming.enabled {
@@ -164,18 +259,24 @@ mod imp {
         };
         let tray = TrayController::new(hwnd, initial_tray)?;
         let hotkey = PanicHotkey::register(hwnd).ok();
+        let a11y = query_accessibility_flags();
 
         let mut state = Box::new(AppState {
+            hwnd,
             config,
+            a11y,
             scheduler,
             overlay,
+            hud,
             warmth_spring: SpringState::new(0.0),
             tray,
             _hotkey: hotkey,
             preview_mode: options.preview_mode,
             preview_elapsed_secs: 0,
+            anim_timer_active: false,
+            last_anim_instant: Instant::now(),
         });
-        state.sync_outputs();
+        state.sync_outputs(1.0 / 60.0);
 
         let state_ptr = Box::into_raw(state);
         unsafe {
@@ -193,6 +294,7 @@ mod imp {
 
         unsafe {
             let _ = KillTimer(Some(hwnd), TICK_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(state_ptr));
             let _ = DestroyWindow(hwnd);
@@ -226,7 +328,7 @@ mod imp {
                 WM_TIMER if wparam.0 == TICK_TIMER_ID => {
                     let activity = sample_activity();
                     let _events = state.scheduler.tick(1, activity);
-                    state.sync_outputs();
+                    state.sync_outputs(1.0 / 60.0);
 
                     if state.preview_mode {
                         state.preview_elapsed_secs = state.preview_elapsed_secs.saturating_add(1);
@@ -236,18 +338,54 @@ mod imp {
                     }
                     return LRESULT(0);
                 }
+                WM_TIMER if wparam.0 == ANIM_TIMER_ID => {
+                    let now = Instant::now();
+                    let dt = now
+                        .saturating_duration_since(state.last_anim_instant)
+                        .as_secs_f32()
+                        .clamp(1.0 / 240.0, 0.05);
+                    state.last_anim_instant = now;
+                    state.sync_outputs(dt);
+                    return LRESULT(0);
+                }
+                WM_SETTINGCHANGE => {
+                    state.a11y = query_accessibility_flags();
+                    state.sync_outputs(1.0 / 60.0);
+                    return LRESULT(0);
+                }
                 WM_HOTKEY if wparam.0 as i32 == PANIC_HOTKEY_ID => {
                     state.scheduler.panic_reset();
                     state.config.dimming.enabled = false;
-                    state.sync_outputs();
+                    state.sync_outputs(1.0 / 60.0);
+                    return LRESULT(0);
+                }
+                WM_APP_HUD_ACTION => {
+                    match wparam.0 {
+                        HUD_ACTION_SNOOZE => {
+                            let _ = state.scheduler.snooze();
+                        }
+                        HUD_ACTION_SKIP => {
+                            let _ = state.scheduler.skip_break();
+                        }
+                        HUD_ACTION_START_NOW => {
+                            let _ = state.scheduler.trigger_break_now();
+                        }
+                        _ => {}
+                    }
+                    state.sync_outputs(1.0 / 60.0);
                     return LRESULT(0);
                 }
                 WM_APP_TRAY => {
                     if lparam.0 as u32 == WM_RBUTTONUP {
                         let paused = matches!(state.scheduler.phase(), BreakPhase::Paused { .. });
-                        state
-                            .tray
-                            .show_context_menu(paused, state.config.dimming.enabled);
+                        let is_light = matches!(state.config.theme, ThemePreset::LightDaytime);
+                        let glass = state.glass_label();
+                        state.tray.show_context_menu(
+                            paused,
+                            state.config.dimming.enabled,
+                            is_light,
+                            glass,
+                        );
                     }
                     return LRESULT(0);
                 }
@@ -256,23 +394,40 @@ mod imp {
                     match cmd {
                         CMD_TAKE_BREAK => {
                             state.scheduler.trigger_break_now();
-                            state.sync_outputs();
+                            state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_TOGGLE_WARMTH => {
                             state.config.dimming.enabled = !state.config.dimming.enabled;
                             state.save_config_if_allowed();
-                            state.sync_outputs();
+                            state.sync_outputs(1.0 / 60.0);
+                        }
+                        CMD_TOGGLE_THEME => {
+                            state.config.theme = match state.config.theme {
+                                ThemePreset::DarkObsidian => ThemePreset::LightDaytime,
+                                ThemePreset::LightDaytime => ThemePreset::DarkObsidian,
+                            };
+                            state.save_config_if_allowed();
+                            state.sync_outputs(1.0 / 60.0);
+                        }
+                        CMD_CYCLE_GLASS => {
+                            state.config.glass = match state.config.glass {
+                                GlassPreset::Clear => GlassPreset::Default,
+                                GlassPreset::Default => GlassPreset::Tinted,
+                                GlassPreset::Tinted => GlassPreset::Clear,
+                            };
+                            state.save_config_if_allowed();
+                            state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_TOGGLE_PAUSE => {
                             let paused =
                                 matches!(state.scheduler.phase(), BreakPhase::Paused { .. });
                             state.scheduler.set_manual_pause(!paused);
-                            state.sync_outputs();
+                            state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_PANIC_RESET => {
                             state.scheduler.panic_reset();
                             state.config.dimming.enabled = false;
-                            state.sync_outputs();
+                            state.sync_outputs(1.0 / 60.0);
                         }
                         CMD_EXIT => {
                             PostQuitMessage(0);
