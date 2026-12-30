@@ -6,6 +6,7 @@ mod app;
 mod autostart;
 mod hotkeys;
 mod platform;
+mod storage;
 mod tray;
 mod ui;
 mod updater;

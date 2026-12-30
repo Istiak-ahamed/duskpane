@@ -15,7 +15,7 @@ mod imp {
     };
     use duskpane_core::{
         sample_24h_curve, split_dimming_with_anti_pwm, BreakPhase, DuskpaneConfig, GlassPreset,
-        PauseReason, ProfilePreset, ThemePreset,
+        PauseReason, ProfilePreset, ScreenScoreSummary, ThemePreset,
     };
     use windows::core::{w, Interface};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -136,6 +136,7 @@ mod imp {
         pub status_toast: Option<String>,
         pub local_minutes: u16,
         pub ddc_monitors: usize,
+        pub stats: ScreenScoreSummary,
     }
 
     struct DashboardInner {
@@ -1389,21 +1390,56 @@ mod imp {
                 light,
             );
 
-            // Right card: Display & Taskbar Safety
+            // Right card: Local SQLite Eye-Health Screen Score & Streak
+            let st = self.model.stats;
+            let no_activity_today =
+                st.today_breaks == 0 && st.today_snoozes == 0 && st.today_skips == 0;
+            let score_hdr = if no_activity_today {
+                "Screen Score: 100 / 100 · Ready".to_owned()
+            } else {
+                format!("Screen Score: {} / 100", st.today_score)
+            };
             draw_text(
                 rt,
                 &self.dwrite,
                 &self.fmt_h2,
-                "Taskbar & HDR Guard",
+                &score_hdr,
                 D2D_RECT_F {
                     left: right_card.left + 16.0,
                     top: right_card.top + 14.0,
                     right: right_card.right - 16.0,
                     bottom: right_card.top + 36.0,
                 },
-                palette.text_primary,
+                palette.accent_sage,
             );
-            draw_text(rt, &self.dwrite, &self.fmt_small, "Software overlay keeps Windows 11 HDR intact and clears auto-hide taskbar hover edges.", D2D_RECT_F { left: right_card.left + 16.0, top: right_card.top + 42.0, right: right_card.right - 16.0, bottom: right_card.top + 78.0 }, palette.text_secondary);
+            let stats_line = if st.today_snoozes > 0 || st.today_skips > 0 {
+                format!(
+                    "Today: {} breaks ({}s) · {} snooze · {} skip  ·  Streak: {}d",
+                    st.today_breaks,
+                    st.today_rest_secs,
+                    st.today_snoozes,
+                    st.today_skips,
+                    st.streak_days
+                )
+            } else {
+                format!(
+                    "Today: {} breaks ({}s rest)  ·  Streak: {}d  ·  Total: {}",
+                    st.today_breaks, st.today_rest_secs, st.streak_days, st.total_breaks
+                )
+            };
+            draw_text(
+                rt,
+                &self.dwrite,
+                &self.fmt_small,
+                &stats_line,
+                D2D_RECT_F {
+                    left: right_card.left + 16.0,
+                    top: right_card.top + 42.0,
+                    right: right_card.right - 16.0,
+                    bottom: right_card.top + 74.0,
+                },
+                palette.text_secondary,
+            );
             let panic_btn = D2D_RECT_F {
                 left: right_card.left + 16.0,
                 top: right_card.top + 82.0,
