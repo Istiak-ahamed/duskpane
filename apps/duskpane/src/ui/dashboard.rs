@@ -45,12 +45,13 @@ mod imp {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-        GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
-        SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, IDC_ARROW,
-        IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE, WM_APP,
-        WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-        WM_SETCURSOR, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
+        GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor,
+        SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_USERDATA, HTCAPTION, IDC_ARROW,
+        IDC_HAND, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SIZE, WNDCLASSEXW,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     };
     use windows_numerics::Vector2 as D2D_POINT_2F;
 
@@ -88,7 +89,8 @@ mod imp {
     pub const DASH_SET_PWM_FLOOR: usize = 25;
 
     const DASH_W_DIP: f32 = 820.0;
-    const DASH_H_DIP: f32 = 576.0;
+    const DASH_H_DIP: f32 = 614.0;
+    const TITLEBAR_H_DIP: f32 = 40.0;
     const RAIL_W_DIP: f32 = 198.0;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,8 @@ mod imp {
         SliderDim,
         SliderKelvin,
         SliderPwmFloor,
+        WindowMinimize,
+        WindowClose,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -191,18 +195,10 @@ mod imp {
                 let _ = RegisterClassExW(&wc);
             }
 
-            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-            let mut wr = RECT {
-                left: 0,
-                top: 0,
-                right: DASH_W_DIP as i32,
-                bottom: DASH_H_DIP as i32,
-            };
-            unsafe {
-                let _ = AdjustWindowRectEx(&mut wr, style, false, WINDOW_EX_STYLE(0));
-            }
-            let win_w = (wr.right - wr.left).max(400);
-            let win_h = (wr.bottom - wr.top).max(320);
+            // Custom frameless window (no default Windows caption bar) with native Win11 rounded corners.
+            let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+            let win_w = (DASH_W_DIP as i32).max(400);
+            let win_h = (DASH_H_DIP as i32).max(340);
             let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(win_w);
             let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(win_h);
             let x = (sw - win_w) / 2;
@@ -442,17 +438,17 @@ mod imp {
 
             rt.BeginDraw();
 
-            // Rich atmospheric Obsidian / Apple Light backdrop canvas responding to Glass preset
+            // Rich atmospheric Obsidian / Apple Light backdrop canvas calibrated for Win11 Acrylic
             let bg_alpha = if self.model.a11y.reduce_transparency {
                 1.0
             } else {
                 match (light, self.glass_material()) {
-                    (false, GlassMaterial::Clear) => 0.72,
-                    (false, GlassMaterial::Default) => 0.82,
-                    (false, GlassMaterial::Tinted) => 0.92,
-                    (true, GlassMaterial::Clear) => 0.74,
-                    (true, GlassMaterial::Default) => 0.84,
-                    (true, GlassMaterial::Tinted) => 0.93,
+                    (false, GlassMaterial::Clear) => 0.56,
+                    (false, GlassMaterial::Default) => 0.70,
+                    (false, GlassMaterial::Tinted) => 0.86,
+                    (true, GlassMaterial::Clear) => 0.62,
+                    (true, GlassMaterial::Default) => 0.76,
+                    (true, GlassMaterial::Tinted) => 0.89,
                 }
             };
             rt.Clear(Some(&to_d2d_color(palette.canvas, bg_alpha)));
@@ -464,7 +460,7 @@ mod imp {
                 h * 0.14,
                 w * 0.52,
                 palette.accent_amber,
-                if light { 0.10 } else { 0.11 },
+                if light { 0.10 } else { 0.12 },
             ) {
                 rt.FillRectangle(
                     &D2D_RECT_F {
@@ -477,31 +473,34 @@ mod imp {
                 );
             }
 
-            // Left sidebar navigation rail
-            self.draw_sidebar(&rt, h, palette, light);
+            // Custom Duskpane frameless title bar (drag region + Minimize & Hide-to-Tray controls)
+            self.draw_titlebar(&rt, w, palette, light);
+
+            // Left sidebar navigation rail (starts seamlessly under the custom title bar)
+            self.draw_sidebar(&rt, TITLEBAR_H_DIP, h, palette, light);
 
             // Right content pane
             let content_x = RAIL_W_DIP + 20.0;
+            let content_y = TITLEBAR_H_DIP + 18.0;
             let content_w = (w - content_x - 20.0).max(260.0);
             match self.tab {
                 DashTab::Overview => self.draw_overview(
                     &rt,
                     content_x,
-                    20.0,
+                    content_y,
                     content_w,
-                    h - 40.0,
+                    h - content_y - 20.0,
                     palette,
                     spec,
                     light,
                 ),
                 DashTab::WarmthDim => {
-                    self.draw_warmth_tab(&rt, content_x, 20.0, content_w, palette, spec, light)
+                    self.draw_warmth_tab(&rt, content_x, content_y, content_w, palette, spec, light)
                 }
-                DashTab::Schedule => {
-                    self.draw_schedule_tab(&rt, content_x, 20.0, content_w, palette, spec, light)
-                }
+                DashTab::Schedule => self
+                    .draw_schedule_tab(&rt, content_x, content_y, content_w, palette, spec, light),
                 DashTab::AboutSafety => {
-                    self.draw_about_tab(&rt, content_x, 20.0, content_w, palette, spec, light)
+                    self.draw_about_tab(&rt, content_x, content_y, content_w, palette, spec, light)
                 }
             }
 
@@ -539,38 +538,42 @@ mod imp {
             }
         }
 
-        unsafe fn draw_sidebar(
+        unsafe fn draw_titlebar(
             &mut self,
             rt: &ID2D1HwndRenderTarget,
-            h: f32,
+            w: f32,
             palette: ThemePalette,
             light: bool,
         ) {
-            let rail_rect = D2D_RECT_F {
+            let bar_rect = D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
-                right: RAIL_W_DIP,
-                bottom: h,
+                right: w,
+                bottom: TITLEBAR_H_DIP,
             };
-            let rail_bg = if light {
-                Rgba::rgb(255, 255, 255).with_alpha_f32(0.56)
+            let bar_bg = if light {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.42)
             } else {
-                Rgba::rgb(16, 16, 20).with_alpha_f32(0.68)
+                Rgba::rgb(12, 12, 16).with_alpha_f32(0.54)
             };
-            if let Ok(b) = rt.CreateSolidColorBrush(&to_d2d_color(rail_bg, 1.0), None) {
-                rt.FillRectangle(&rail_rect, &b);
+            if let Ok(b) = rt.CreateSolidColorBrush(&to_d2d_color(bar_bg, 1.0), None) {
+                rt.FillRectangle(&bar_rect, &b);
             }
-            if let Ok(div) =
-                rt.CreateSolidColorBrush(&to_d2d_color(palette.stroke_outer, 1.0), None)
-            {
+            // Crisp bottom hairline divider
+            let hairline = if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(0.10)
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.08)
+            };
+            if let Ok(div) = rt.CreateSolidColorBrush(&to_d2d_color(hairline, 1.0), None) {
                 rt.DrawLine(
                     D2D_POINT_2F {
-                        x: RAIL_W_DIP,
-                        y: 0.0,
+                        x: 0.0,
+                        y: TITLEBAR_H_DIP,
                     },
                     D2D_POINT_2F {
-                        x: RAIL_W_DIP,
-                        y: h,
+                        x: w,
+                        y: TITLEBAR_H_DIP,
                     },
                     &div,
                     1.0,
@@ -578,17 +581,17 @@ mod imp {
                 );
             }
 
-            // Brand emblem (mini obsidian pane + warm amber slit)
+            // Left: mini bespoke Duskpane emblem + wordmark + version pill
             let icon_rect = D2D_RECT_F {
-                left: 18.0,
-                top: 20.0,
-                right: 46.0,
-                bottom: 48.0,
+                left: 14.0,
+                top: 9.0,
+                right: 36.0,
+                bottom: 31.0,
             };
             draw_card(
                 rt,
                 icon_rect,
-                8.0,
+                6.5,
                 Rgba::rgb(18, 18, 22),
                 palette.stroke_specular,
                 palette.stroke_specular,
@@ -599,13 +602,13 @@ mod imp {
             {
                 let slit = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: icon_rect.left + 6.0,
-                        top: icon_rect.top + 13.0,
-                        right: icon_rect.right - 6.0,
-                        bottom: icon_rect.top + 17.0,
+                        left: icon_rect.left + 4.5,
+                        top: icon_rect.top + 9.5,
+                        right: icon_rect.right - 4.5,
+                        bottom: icon_rect.top + 12.5,
                     },
-                    radiusX: 2.0,
-                    radiusY: 2.0,
+                    radiusX: 1.5,
+                    radiusY: 1.5,
                 };
                 rt.FillRoundedRectangle(&slit, &amber);
             }
@@ -616,10 +619,10 @@ mod imp {
                 &self.fmt_brand,
                 "Duskpane",
                 D2D_RECT_F {
-                    left: 56.0,
-                    top: 18.0,
-                    right: RAIL_W_DIP - 12.0,
-                    bottom: 40.0,
+                    left: 44.0,
+                    top: 0.0,
+                    right: 132.0,
+                    bottom: TITLEBAR_H_DIP,
                 },
                 palette.text_primary,
             );
@@ -627,15 +630,177 @@ mod imp {
                 rt,
                 &self.dwrite,
                 &self.fmt_small,
-                concat!("v", env!("CARGO_PKG_VERSION"), " · Native Rust"),
+                concat!("v", env!("CARGO_PKG_VERSION"), " · Liquid Glass Eye Care"),
                 D2D_RECT_F {
-                    left: 56.0,
-                    top: 38.0,
-                    right: RAIL_W_DIP - 12.0,
-                    bottom: 54.0,
+                    left: 126.0,
+                    top: 1.0,
+                    right: w - 120.0,
+                    bottom: TITLEBAR_H_DIP,
                 },
                 palette.text_muted,
             );
+
+            // Top-right custom glass window controls: Minimize & Hide-to-Tray Close
+            let btn_size = 26.0;
+            let btn_y = (TITLEBAR_H_DIP - btn_size) * 0.5;
+            let close_rect = D2D_RECT_F {
+                left: w - 12.0 - btn_size,
+                top: btn_y,
+                right: w - 12.0,
+                bottom: btn_y + btn_size,
+            };
+            let min_rect = D2D_RECT_F {
+                left: close_rect.left - 8.0 - btn_size,
+                top: btn_y,
+                right: close_rect.left - 8.0,
+                bottom: btn_y + btn_size,
+            };
+
+            let min_idx = self.push_hit(min_rect, HitKind::WindowMinimize);
+            let close_idx = self.push_hit(close_rect, HitKind::WindowClose);
+            let min_hov = self.hovered_hit == Some(min_idx);
+            let close_hov = self.hovered_hit == Some(close_idx);
+
+            // Minimize pill
+            let min_fill = if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(if min_hov { 0.12 } else { 0.05 })
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(if min_hov { 0.16 } else { 0.07 })
+            };
+            let min_border = if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(if min_hov { 0.22 } else { 0.10 })
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(if min_hov { 0.30 } else { 0.12 })
+            };
+            draw_card(
+                rt,
+                min_rect,
+                btn_size * 0.5,
+                min_fill,
+                min_border,
+                palette.stroke_specular,
+                light,
+            );
+            if let Ok(glyph) =
+                rt.CreateSolidColorBrush(&to_d2d_color(palette.text_primary, 0.90), None)
+            {
+                let cy = (min_rect.top + min_rect.bottom) * 0.5;
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: min_rect.left + 8.0,
+                        y: cy,
+                    },
+                    D2D_POINT_2F {
+                        x: min_rect.right - 8.0,
+                        y: cy,
+                    },
+                    &glyph,
+                    1.5,
+                    None,
+                );
+            }
+
+            // Close (Hide to Tray) pill
+            let close_fill = if close_hov {
+                Rgba::rgb(220, 68, 68).with_alpha_f32(0.86)
+            } else if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(0.05)
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.07)
+            };
+            let close_border = if close_hov {
+                Rgba::rgb(255, 130, 130).with_alpha_f32(0.85)
+            } else if light {
+                Rgba::rgb(15, 15, 18).with_alpha_f32(0.10)
+            } else {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.12)
+            };
+            draw_card(
+                rt,
+                close_rect,
+                btn_size * 0.5,
+                close_fill,
+                close_border,
+                palette.stroke_specular,
+                light,
+            );
+            let close_glyph_color = if close_hov {
+                Rgba::rgb(255, 255, 255)
+            } else {
+                palette.text_primary
+            };
+            if let Ok(glyph) =
+                rt.CreateSolidColorBrush(&to_d2d_color(close_glyph_color, 0.92), None)
+            {
+                let pad = 8.5;
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: close_rect.left + pad,
+                        y: close_rect.top + pad,
+                    },
+                    D2D_POINT_2F {
+                        x: close_rect.right - pad,
+                        y: close_rect.bottom - pad,
+                    },
+                    &glyph,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: close_rect.right - pad,
+                        y: close_rect.top + pad,
+                    },
+                    D2D_POINT_2F {
+                        x: close_rect.left + pad,
+                        y: close_rect.bottom - pad,
+                    },
+                    &glyph,
+                    1.5,
+                    None,
+                );
+            }
+        }
+
+        unsafe fn draw_sidebar(
+            &mut self,
+            rt: &ID2D1HwndRenderTarget,
+            top_y: f32,
+            h: f32,
+            palette: ThemePalette,
+            light: bool,
+        ) {
+            let rail_rect = D2D_RECT_F {
+                left: 0.0,
+                top: top_y,
+                right: RAIL_W_DIP,
+                bottom: h,
+            };
+            let rail_bg = if light {
+                Rgba::rgb(255, 255, 255).with_alpha_f32(0.46)
+            } else {
+                Rgba::rgb(16, 16, 20).with_alpha_f32(0.56)
+            };
+            if let Ok(b) = rt.CreateSolidColorBrush(&to_d2d_color(rail_bg, 1.0), None) {
+                rt.FillRectangle(&rail_rect, &b);
+            }
+            if let Ok(div) =
+                rt.CreateSolidColorBrush(&to_d2d_color(palette.stroke_outer, 1.0), None)
+            {
+                rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: RAIL_W_DIP,
+                        y: top_y,
+                    },
+                    D2D_POINT_2F {
+                        x: RAIL_W_DIP,
+                        y: h,
+                    },
+                    &div,
+                    1.0,
+                    None,
+                );
+            }
 
             // Live status pill
             let (status_label, status_color) = match self.model.phase {
@@ -656,9 +821,9 @@ mod imp {
             };
             let pill_rect = D2D_RECT_F {
                 left: 16.0,
-                top: 66.0,
+                top: top_y + 18.0,
                 right: RAIL_W_DIP - 16.0,
-                bottom: 94.0,
+                bottom: top_y + 46.0,
             };
             draw_card(
                 rt,
@@ -704,7 +869,7 @@ mod imp {
                 (DashTab::AboutSafety, "About & Safety"),
             ];
             for (idx, (tab, label)) in tabs.iter().enumerate() {
-                let top = 114.0 + (idx as f32) * 42.0;
+                let top = top_y + 64.0 + (idx as f32) * 42.0;
                 let r = D2D_RECT_F {
                     left: 14.0,
                     top,
@@ -2671,6 +2836,12 @@ mod imp {
                                 SetCapture(hwnd);
                                 inner.handle_slider_drag(x, hit.kind);
                             }
+                            HitKind::WindowMinimize => {
+                                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                            }
+                            HitKind::WindowClose => {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
+                            }
                             HitKind::Action { cmd, arg } => {
                                 let _ = PostMessageW(
                                     Some(inner.owner_hwnd),
@@ -2680,6 +2851,15 @@ mod imp {
                                 );
                             }
                         }
+                    } else if y <= TITLEBAR_H_DIP {
+                        // Native drag support anywhere on the custom Duskpane title bar.
+                        let _ = ReleaseCapture();
+                        let _ = SendMessageW(
+                            hwnd,
+                            WM_NCLBUTTONDOWN,
+                            Some(WPARAM(HTCAPTION as usize)),
+                            Some(LPARAM(0)),
+                        );
                     }
                     return LRESULT(0);
                 }
