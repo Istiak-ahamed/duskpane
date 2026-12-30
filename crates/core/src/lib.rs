@@ -1,36 +1,13 @@
 //! OS-agnostic core domain logic for Duskpane.
 //!
-//! Covers small-room/eyes-closed break scheduling, configuration schema,
-//! and future circadian curve / local statistics models.
+//! Zero Windows dependencies so future native platforms can share scheduling,
+//! configuration, and circadian curve logic directly.
 
-use serde::{Deserialize, Serialize};
+pub mod config;
+pub mod scheduler;
 
-/// Represents the current phase of the break cycle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BreakPhase {
-    Working,
-    HeadsUp,
-    BreakActive,
-    Cooldown,
-    Paused,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::BreakPhase;
-
-    #[test]
-    fn phase_equality_works() {
-        assert_eq!(BreakPhase::Working, BreakPhase::Working);
-        assert_ne!(BreakPhase::Working, BreakPhase::BreakActive);
-    }
-
-    #[test]
-    fn phase_json_round_trip() {
-        let json = serde_json::to_string(&BreakPhase::BreakActive).expect("serialize");
-        assert_eq!(json, "\"break_active\"");
-        let parsed: BreakPhase = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(parsed, BreakPhase::BreakActive);
-    }
-}
+pub use config::{
+    DimmingConfig, DuskpaneConfig, GlassPreset, ProfilePreset, ScheduleConfig, SmartPauseConfig,
+    ThemePreset, CONFIG_SCHEMA_VERSION, MAX_SAFE_DIM_OPACITY, MIN_ANTI_PWM_FLOOR_PERCENT,
+};
+pub use scheduler::{ActivitySnapshot, BreakPhase, BreakScheduler, PauseReason, SchedulerEvent};
