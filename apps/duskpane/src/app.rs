@@ -50,6 +50,10 @@ mod imp {
         DASH_TOGGLE_CIRCADIAN, DASH_TOGGLE_DDC, DASH_TOGGLE_PAUSE, DASH_TOGGLE_SMART_DND,
         DASH_TOGGLE_SMART_FS, DASH_TOGGLE_THEME, DASH_TOGGLE_WARMTH, WM_APP_DASHBOARD_ACTION,
     };
+    use crate::ui::edge_peek::{
+        EdgePeekModel, EdgePeekWindow, PEEK_ACTION_BREAK, PEEK_ACTION_OPEN_DASH,
+        PEEK_ACTION_TOGGLE_PAUSE, WM_APP_PEEK_ACTION,
+    };
     use crate::updater::{check_latest_release, UpdateCheckResult};
 
     const TICK_TIMER_ID: usize = 1;
@@ -76,6 +80,7 @@ mod imp {
         stats_summary: ScreenScoreSummary,
         hud: Option<BreakHudController>,
         dashboard: Option<DashboardWindow>,
+        edge_peek: Option<EdgePeekWindow>,
         warmth_spring: SpringState,
         tray: TrayController,
         _hotkey: Option<PanicHotkey>,
@@ -286,6 +291,15 @@ mod imp {
 
             if let Some(dash) = &self.dashboard {
                 dash.update(self.dashboard_model());
+            }
+
+            if let Some(peek) = &self.edge_peek {
+                peek.update(EdgePeekModel {
+                    phase,
+                    warmth_enabled: self.config.dimming.enabled,
+                    theme: self.current_theme_mode(),
+                    a11y: self.a11y,
+                });
             }
 
             self.sync_animation_timer();
@@ -655,6 +669,19 @@ mod imp {
         };
         let tray = TrayController::new(hwnd, initial_tray)?;
         let hotkey = PanicHotkey::register(hwnd).ok();
+        let edge_peek = EdgePeekWindow::new(
+            hwnd,
+            EdgePeekModel {
+                phase: scheduler.phase(),
+                warmth_enabled: config.dimming.enabled,
+                theme: match config.theme {
+                    ThemePreset::DarkObsidian => ThemeMode::DarkObsidian,
+                    ThemePreset::LightDaytime => ThemeMode::LightDaytime,
+                },
+                a11y,
+            },
+        )
+        .ok();
 
         let mut state = Box::new(AppState {
             hwnd,
@@ -669,6 +696,7 @@ mod imp {
             // so idle tray RAM stays well below budget.
             hud: None,
             dashboard: None,
+            edge_peek,
             warmth_spring: SpringState::new(0.0),
             tray,
             _hotkey: hotkey,
@@ -795,6 +823,27 @@ mod imp {
                 }
                 WM_APP_DASHBOARD_ACTION => {
                     state.handle_dashboard_action(wparam.0, lparam.0);
+                    return LRESULT(0);
+                }
+                WM_APP_PEEK_ACTION => {
+                    match wparam.0 {
+                        PEEK_ACTION_BREAK => {
+                            let _ = state.scheduler.trigger_break_now();
+                        }
+                        PEEK_ACTION_TOGGLE_PAUSE => {
+                            let ev = state.scheduler.toggle_pause_resume();
+                            state.set_toast(if matches!(ev, SchedulerEvent::Resumed) {
+                                "Protection resumed"
+                            } else {
+                                "Break timer paused"
+                            });
+                        }
+                        PEEK_ACTION_OPEN_DASH => {
+                            state.show_dashboard();
+                        }
+                        _ => {}
+                    }
+                    state.sync_outputs(1.0 / 60.0);
                     return LRESULT(0);
                 }
                 WM_APP_HUD_ACTION => {
