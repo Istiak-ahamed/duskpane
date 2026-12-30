@@ -3,10 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod hotkeys;
 mod platform;
 mod tray;
 mod ui;
+mod updater;
 
 use duskpane_core::DuskpaneConfig;
 
