@@ -12,7 +12,7 @@ Liquid Glass optical craft · Small-room eyes-closed rest · DDC/CI Anti-PWM bac
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-6ea991?style=flat-square)](CONTRIBUTING.md)
 [![CI](https://github.com/Istiak-ahamed/duskpane/actions/workflows/ci.yml/badge.svg)](https://github.com/Istiak-ahamed/duskpane/actions/workflows/ci.yml)
 
-[**Download v0.6.0**](https://github.com/Istiak-ahamed/duskpane/releases/latest) · [**Report a Bug**](https://github.com/Istiak-ahamed/duskpane/issues/new?template=bug_report.md) · [**Request a Feature**](https://github.com/Istiak-ahamed/duskpane/issues/new?template=feature_request.md) · [**Contribute**](CONTRIBUTING.md)
+[**Download v0.6.0**](https://github.com/Istiak-ahamed/duskpane/releases/latest) · [**Documentation**](docs/README.md) · [**Report a Bug**](https://github.com/Istiak-ahamed/duskpane/issues/new?template=bug_report.md) · [**Request a Feature**](https://github.com/Istiak-ahamed/duskpane/issues/new?template=feature_request.md) · [**Contribute**](CONTRIBUTING.md)
 
 </div>
 
@@ -72,6 +72,14 @@ duskpane.exe --safe-mode   # Start paused with all overlays disabled
 ```
 
 **Global Panic Kill-Switch:** Press `Ctrl + Alt + Shift + Esc` at any time to dismiss every overlay and restore display state immediately.
+
+---
+
+## Documentation
+
+- **User Guide:** [Getting Started](docs/user/getting-started.md) · [Features & Controls](docs/user/features-and-controls.md) · [CLI, Safety & Troubleshooting](docs/user/cli-and-safety.md)
+- **Developer Guide:** [Architecture Overview](docs/dev/architecture.md) · [Building & Packaging](docs/dev/building-and-packaging.md) · [Contributor Guide](docs/dev/contributing-guide.md)
+- **Full Index:** [docs/README.md](docs/README.md)
 
 ---
 
