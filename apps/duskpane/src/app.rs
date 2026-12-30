@@ -120,6 +120,9 @@ mod imp {
         }
 
         fn show_dashboard(&mut self) {
+            if self.dashboard.is_none() {
+                self.dashboard = DashboardWindow::new(self.hwnd, self.dashboard_model()).ok();
+            }
             if let Some(dash) = &self.dashboard {
                 dash.update(self.dashboard_model());
                 dash.show();
@@ -151,9 +154,8 @@ mod imp {
                 self.warmth_spring.snap_to(0.0);
                 self.overlay.hide();
                 self.ddc.restore_original();
-                if let Some(hud) = self.hud.as_mut() {
-                    hud.hide_all();
-                }
+                // Release transient DirectComposition HUD GPU resources immediately.
+                self.hud = None;
             } else {
                 let (effective_enabled, effective_kelvin, effective_dim) =
                     if self.config.circadian.enabled {
@@ -208,9 +210,23 @@ mod imp {
                     current_opacity.max(0.0),
                 );
 
+                let need_hud = matches!(
+                    phase,
+                    BreakPhase::HeadsUp { .. } | BreakPhase::BreakActive { .. }
+                );
+                if need_hud && self.hud.is_none() {
+                    self.hud = BreakHudController::new(self.hwnd).ok();
+                }
                 let params = self.hud_params();
+                let mut release_hud = false;
                 if let Some(hud) = self.hud.as_mut() {
                     hud.update_and_render(dt_secs, params);
+                    if !need_hud && !hud.needs_animation() {
+                        release_hud = true;
+                    }
+                }
+                if release_hud {
+                    self.hud = None;
                 }
             }
 
@@ -545,17 +561,7 @@ mod imp {
 
         let overlay = DimOverlay::new()?;
         let ddc = DdcController::discover();
-        let hud = BreakHudController::new(hwnd).ok();
         let a11y = query_accessibility_flags();
-        let initial_model = DashboardModel {
-            config: config.clone(),
-            phase: scheduler.phase(),
-            a11y,
-            status_toast: None,
-            local_minutes: local_minutes_since_midnight(),
-            ddc_monitors: ddc.monitor_count(),
-        };
-        let dashboard = DashboardWindow::new(hwnd, initial_model).ok();
 
         let initial_tray = if options.safe_mode {
             TrayIconState::SafeMode
@@ -574,8 +580,10 @@ mod imp {
             scheduler,
             overlay,
             ddc,
-            hud,
-            dashboard,
+            // Lazily allocated only when HeadsUp/BreakActive or Dashboard is shown
+            // so idle tray RAM stays well below budget.
+            hud: None,
+            dashboard: None,
             warmth_spring: SpringState::new(0.0),
             tray,
             _hotkey: hotkey,
