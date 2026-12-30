@@ -1,0 +1,72 @@
+# Build artifacts
+/target/
+**/target/
+*.pdb
+*.exp
+*.ilk
+installer/Output/
+*.exe
+*.msi
+SHA256SUMS.txt
+
+# Web / docs build
+website/node_modules/
+website/dist/
+website/.astro/
+node_modules/
+dist/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+*.local
+
+# Logs & temp
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+raw-demo.*
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.sublime-*
+
+# Local workspace & private notes
+GITIGNORED/
+.agents/
+.agent/
+.antigravity/
+.gemini/
+.claude/
+.codex/
+.cursor/
+.windsurf/
+.copilot/
+.aider*
+.mcp.json
+mcp.json
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+GEMINI.md
+EXECUTION_PROMPT.md
+PROGRESS.md
+VERSION_CONTROL.md
+PROMOTION.md
+09-leftover-and-owner-notes.md
+*.prompt.md
+*-prompt.md
+*.agent.md

@@ -1,0 +1,16 @@
+[package]
+name = "duskpane-core"
+description = "OS-agnostic scheduling, configuration, and eye-care logic for Duskpane."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

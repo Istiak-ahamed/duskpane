@@ -1,0 +1,17 @@
+[package]
+name = "duskpane"
+description = "Calm, HDR-safe Windows 11 eye-care utility written in pure Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+duskpane-core.workspace = true
+duskpane-motion.workspace = true
+duskpane-compose.workspace = true
+
+[lints]
+workspace = true

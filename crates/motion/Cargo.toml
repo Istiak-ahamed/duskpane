@@ -1,0 +1,12 @@
+[package]
+name = "duskpane-motion"
+description = "Spring physics and transition timeline helpers for Duskpane."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT OR Apache-2.0"
+
+[lints]
+workspace = true
